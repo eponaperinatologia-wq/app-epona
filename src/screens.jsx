@@ -1376,6 +1376,11 @@ const HistoricoScreen = ({ setScreen, atividades = ATIVIDADES, currentUser, remo
 // ─────────────────────────────────────────────────────────────
 // CAVALOS · Lista
 // ─────────────────────────────────────────────────────────────
+// Sexo como texto. Vazio volta null: o cadastro não tem sexo marcado, e
+// antes a ficha caía em "Fêmea" por exclusão — o que contradizia o filtro
+// de Fêmeas da lista, que (corretamente) deixa esses cavalos de fora.
+const rotuloSexo = (sx) => (sx === 'M' ? 'Macho' : sx === 'F' ? 'Fêmea' : null);
+
 const CavalosScreen = ({ setScreen, setSelected, density, cavalos = CAVALOS, setCavalos, proprietarios = PROPRIETARIOS }) => {
   const getProprietarioLocal = (id) => proprietarios.find(p => p.id === id);
   const [search, setSearch] = useState('');
@@ -1577,7 +1582,7 @@ const CavaloDetalheScreen = ({ id, setScreen, registros, procedimentos = [], ser
     <div style={{ paddingBottom: 110 }}>
       <TopBar 
         title={c.nome} 
-        subtitle={`${c.baia || 'Sem local'} · ${c.sexo === 'M' ? 'Macho' : 'Fêmea'}`} 
+        subtitle={`${c.baia || 'Sem local'} · ${rotuloSexo(c.sexo) || 'Sexo não informado'}`} 
         onBack={() => setScreen('cavalos')}
         action={
           <div style={{ display: 'flex', gap: 8 }}>
@@ -1624,7 +1629,7 @@ const CavaloDetalheScreen = ({ id, setScreen, registros, procedimentos = [], ser
         <div style={{ background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14, overflow: 'hidden' }}>
           <DetailRow label="Proprietário(s)" value={props.map(p => p.nome).join(', ')} />
           <DetailRow label="Mensalidade" value={formatBRL(c.mensalidade)} />
-          <DetailRow label="Sexo" value={c.sexo === 'M' ? 'Macho' : 'Fêmea'} />
+          <DetailRow label="Sexo" value={rotuloSexo(c.sexo) || 'Não informado'} />
           <DetailRow label="Idade" value={c.idade || idade(c.nascimento)} />
           <DetailRow label="Nascimento" value={c.nascimento ? new Date(c.nascimento + 'T12:00:00').toLocaleDateString('pt-BR') : '—'} />
           {c.obs && <DetailRow label="Observações" value={c.obs} />}

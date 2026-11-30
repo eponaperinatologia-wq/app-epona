@@ -1,15 +1,15 @@
 {
   "files": {
-    "main.js": "/static/js/main.789f4d85.js",
+    "main.js": "/static/js/main.51296efe.js",
     "static/js/977.c04780e4.chunk.js": "/static/js/977.c04780e4.chunk.js",
     "static/js/455.8d9a2af1.chunk.js": "/static/js/455.8d9a2af1.chunk.js",
     "static/media/logo-epona.png": "/static/media/logo-epona.8d945101d95a4370345f.png",
     "index.html": "/index.html",
-    "main.789f4d85.js.map": "/static/js/main.789f4d85.js.map",
+    "main.51296efe.js.map": "/static/js/main.51296efe.js.map",
     "977.c04780e4.chunk.js.map": "/static/js/977.c04780e4.chunk.js.map",
     "455.8d9a2af1.chunk.js.map": "/static/js/455.8d9a2af1.chunk.js.map"
   },
   "entrypoints": [
-    "static/js/main.789f4d85.js"
+    "static/js/main.51296efe.js"
   ]
 }
