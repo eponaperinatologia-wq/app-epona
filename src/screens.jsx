@@ -73,6 +73,11 @@ const _eventosPresenca = (cav, movimentacoes) => {
 // Dias de presença no intervalo [a, b] (números de dia, inclusivo),
 // limitado a hoje (mês corrente conta até hoje).
 const diasPresencaRange = (cav, movimentacoes, a, b) => {
+  // Janela de fase (desmame): limita a contagem a um trecho do mês.
+  if (cav?._janela) {
+    if (cav._janela.de != null) a = Math.max(a, cav._janela.de);
+    if (cav._janela.ate != null) b = Math.min(b, cav._janela.ate);
+  }
   b = Math.min(b, _hojeDia());
   if (b < a) return 0;
   const evs = _eventosPresenca(cav, movimentacoes);
@@ -184,6 +189,11 @@ const calcDosesPeriodico = (p, ref, cav, movimentacoes) => {
   const cavPresenteEm = (target) => {
     if (!cav) return true;
     const t = new Date(target); t.setHours(12, 0, 0, 0);
+    if (cav._janela) {
+      const n = _diaNum(t.getFullYear(), t.getMonth(), t.getDate());
+      if (cav._janela.de != null && n < cav._janela.de) return false;
+      if (cav._janela.ate != null && n > cav._janela.ate) return false;
+    }
     let presente = true;
     if (cav.dataEntrada) presente = new Date(cav.dataEntrada + 'T00:00:00') <= t;
     for (const m of cavMovs) {
@@ -316,7 +326,40 @@ const calcPerfilMes = (cav, ref, movimentacoes, insumos) => {
 //   - se NÃO paga: pula insumos com incluidoMensalidade=true ou categoria ração/nutricao_base
 // Custo fixo: só cobra de cavalos pagarOCusto, proporcional aos dias.
 // ─────────────────────────────────────────────────────────────
-const _ehPotroAoPe = (c) => (c.categorias || []).includes('Potro ao pé') || c.categoria === 'Potro ao pé';
+// ── Desmame ──────────────────────────────────────────────────
+// Com data de desmame registrada, o potro é "ao pé" (paga só consumo:
+// ração, feno, sal, suplementos) até a véspera do desmame e, A PARTIR do
+// dia do desmame, vira um cavalo comum: mensalidade proporcional (ração e
+// feno inclusos, não cobrados à parte). Vale independente da categoria
+// atual — assim trocar "Potro ao pé" → "Potro" não cobra o mês inteiro.
+const _desmameDia = (c) => (c?.dataDesmame ? _isoDia(c.dataDesmame) : null);
+const _catAoPe = (c) => (c?.categorias || []).includes('Potro ao pé') || c?.categoria === 'Potro ao pé';
+const ehPotroAoPeEmDia = (c, n) => {
+  const d = _desmameDia(c);
+  if (d != null) return n < d;
+  return _catAoPe(c);
+};
+const ehPotroAoPeHoje = (c) => ehPotroAoPeEmDia(c || {}, _hojeDia());
+// Divide o cavalo em "fases" no mês ref. Sem desmame → [cavalo]. Com
+// desmame → clones com _janela (diasPresencaRange respeita) e categoria
+// ajustada: fase ao pé (até D-1) e/ou fase desmamado (de D em diante).
+const _fasesDesmame = (c, ref) => {
+  const D = _desmameDia(c);
+  if (D == null) return [c];
+  const tot = new Date(ref.ano, ref.mes, 0).getDate();
+  const a = _diaNum(ref.ano, ref.mes - 1, 1);
+  const b = _diaNum(ref.ano, ref.mes - 1, tot);
+  const semAoPe = (c.categorias || []).filter(x => x !== 'Potro ao pé');
+  const catBase = c.categoria && c.categoria !== 'Potro ao pé' ? c.categoria : (semAoPe[0] || 'Potro');
+  const dm = String(c.dataDesmame).slice(0, 10).split('-').reverse().slice(0, 2).join('/');
+  const noMes = D > a && D <= b;
+  const aoPe = { ...c, categorias: [...semAoPe, 'Potro ao pé'], categoria: 'Potro ao pé', dataDesmame: '', _faseDesmame: 'aoPe', _janela: { ate: D - 1 } };
+  const desmamado = { ...c, categorias: semAoPe, categoria: noMes ? `${catBase} · desmame ${dm}` : catBase, dataDesmame: '', _faseDesmame: 'desmamado', _janela: { de: D } };
+  if (D <= a) return [desmamado];
+  if (D > b) return [aoPe];
+  return [aoPe, desmamado];
+};
+const _ehPotroAoPe = (c) => ehPotroAoPeHoje(c);
 const _cavPagaCusto = (c) => !!c?.pagarOCusto || _ehPotroAoPe(c || {});
 const _shareCount = (c) => Math.max(1, (c?.proprietarioIds || []).length || 1);
 // Share considerando a data específica (rateio entre coproprietários
@@ -480,11 +523,13 @@ const calcFaturaProprietario = (propId, ref, deps) => {
   // Convenção mantida para todos os consumidores (tela, PDF, fechamento):
   // valor exibido/cobrado do proprietário = m.valor / m.share. Por isso
   // os valores abaixo são guardados como (parte do proprietário × share).
-  const propMens = cavalosObj.map(c => {
-    const share = _shareCount(c);
-    if (_cavPagaCusto(c)) {
-      const dd = calcDias(c, ref, movimentacoes);
-      return { cav: c, dias: dd.dias, total: dd.total, valor: 0, valorBase: 0, share, parcial: false };
+  const propMens = cavalosObj.map(c0 => {
+    const share = _shareCount(c0);
+    // Desmame: mensalidade só na fase desmamado (do dia do desmame em diante).
+    const c = _fasesDesmame(c0, ref).find(f => !_cavPagaCusto(f));
+    if (!c) {
+      const dd = calcDias(c0, ref, movimentacoes);
+      return { cav: c0, dias: dd.dias, total: dd.total, valor: 0, valorBase: 0, share, parcial: false };
     }
     const base = { cav: c, ...calcMensalidadeProporcional(c, ref, movimentacoes), share };
     const { cota, diasDono, transferido } = _cotaDiasDono(c, propId, ref, movimentacoes);
@@ -500,21 +545,41 @@ const calcFaturaProprietario = (propId, ref, deps) => {
 
   // Perfil nutricional — calcPerfilMes já trata pagaCusto internamente.
   // Também aplica rateio se cavalo teve transferência.
+  const perfilFase = (c, share) => {
+    const base = { cav: c, ...calcPerfilMes(c, ref, movimentacoes, insumos), share };
+    const diasPresentes = base.dias || 0;
+    const { cota, diasDono, transferido } = _cotaDiasDono(c, propId, ref, movimentacoes);
+    // fator = fração do perfil do mês que cabe a propId, já na convenção ×share
+    const fator = diasPresentes > 0 ? (cota / diasPresentes) * share : 0;
+    base.total = base.total * fator;
+    base.linhas = base.linhas.map(l => ({ ...l, valorMes: (l.valorMes ?? l.valor ?? 0) * fator }));
+    if (transferido) {
+      base.transferido = true;
+      base.diasComoProp = diasDono;
+    }
+    return base;
+  };
   const propPerfil = cavalosObj
     .map(c => {
       const share = _shareCount(c);
-      const base = { cav: c, ...calcPerfilMes(c, ref, movimentacoes, insumos), share };
-      const diasPresentes = base.dias || 0;
-      const { cota, diasDono, transferido } = _cotaDiasDono(c, propId, ref, movimentacoes);
-      // fator = fração do perfil do mês que cabe a propId, já na convenção ×share
-      const fator = diasPresentes > 0 ? (cota / diasPresentes) * share : 0;
-      base.total = base.total * fator;
-      base.linhas = base.linhas.map(l => ({ ...l, valorMes: (l.valorMes ?? l.valor ?? 0) * fator }));
-      if (transferido) {
-        base.transferido = true;
-        base.diasComoProp = diasDono;
-      }
-      return base;
+      const fases = _fasesDesmame(c, ref);
+      if (fases.length === 1) return { ...perfilFase(fases[0], share), cav: c };
+      // Desmame no mês: consumo de ração/feno só até a véspera do desmame;
+      // depois disso só o que não é incluso na mensalidade (óleo, suplementos…).
+      const dm = String(c.dataDesmame).slice(0, 10).split('-').reverse().slice(0, 2).join('/');
+      const _v = new Date(String(c.dataDesmame).slice(0, 10) + 'T12:00:00'); _v.setDate(_v.getDate() - 1);
+      const vesp = `${String(_v.getDate()).padStart(2, '0')}/${String(_v.getMonth() + 1).padStart(2, '0')}`;
+      const partes = fases.map(f => perfilFase(f, share));
+      const linhas = partes.flatMap((pt, i) => pt.linhas.map(l => ({
+        ...l, nome: `${l.nome} (${fases[i]._faseDesmame === 'aoPe' ? `ao pé, até ${vesp}` : `desde o desmame ${dm}`})`,
+      })));
+      const transferido = partes.some(pt => pt.transferido);
+      return {
+        cav: c, share, linhas,
+        total: partes.reduce((t, pt) => t + pt.total, 0),
+        dias: partes.reduce((t, pt) => t + (pt.dias || 0), 0),
+        ...(transferido ? { transferido: true, diasComoProp: partes.reduce((t, pt) => t + (pt.transferido ? (pt.diasComoProp || 0) : (pt.dias || 0)), 0) } : {}),
+      };
     })
     .filter(pp => pp.linhas.length > 0 && pp.total > 0);
   const perfilTotal = propPerfil.reduce((s, pp) => s + pp.total / pp.share, 0);
@@ -527,7 +592,8 @@ const calcFaturaProprietario = (propId, ref, deps) => {
     const donos = donosEmData(cav, r.data);
     if (!donos.includes(propId)) return false;
     const ins = findInsumo(r.insumoId);
-    const paga = _cavPagaCusto(cav);
+    // Potro: ao pé (paga ração/feno avulsos) só antes da data do desmame.
+    const paga = !!cav?.pagarOCusto || (r.data ? ehPotroAoPeEmDia(cav, _isoDia(r.data)) : _ehPotroAoPe(cav));
     // r.cobrarAvulso força cobrança mesmo se insumo é incluidoMensalidade
     // ou categoria ração/nutrição (uso: entrega na saída do haras)
     if (!paga && !r.cobrarAvulso) {
@@ -592,8 +658,10 @@ const calcFaturaProprietario = (propId, ref, deps) => {
     if (t.getFullYear() === ref.ano && t.getMonth() + 1 === ref.mes) return t.getDate();
     return tot;
   })();
+  // Potro conta como pagante só nos dias após o desmame.
   const nPagantesHaras = cavalos
-    .filter(c => (c.workspaceId || 'haras') === 'haras' && !_ehPotroAoPe(c))
+    .filter(c => (c.workspaceId || 'haras') === 'haras')
+    .flatMap(c => _fasesDesmame(c, ref).filter(f => !_catAoPe(f)))
     .reduce((s, c) => s + (_diasDecorridos > 0 ? calcDias(c, ref, movimentacoes).dias / _diasDecorridos : 0), 0);
   const cfPorCavaloMes = nPagantesHaras > 0 ? cfTotalMes / nPagantesHaras : 0;
   const cfLinhas = cavalosObj
@@ -2296,6 +2364,7 @@ const EditarCavaloScreen = ({ id, setScreen, cavalos = CAVALOS, updateCavalo, de
   const [pai, setPai] = useState(c.gestacao?.pai || '');
   const [mae, setMae] = useState(c.gestacao?.mae || '');
   const [maeId, setMaeId] = useState(c.maeId || '');
+  const [dataDesmame, setDataDesmame] = useState(c.dataDesmame || '');
   const isGestante = categorias.has('Gestante');
   const isReceptora = categorias.has('Receptora');
   const isPotroAoPe = categorias.has('Potro ao pé');
@@ -2439,7 +2508,13 @@ const EditarCavaloScreen = ({ id, setScreen, cavalos = CAVALOS, updateCavalo, de
     const gestacaoUpdate = isGestante
       ? { gestacao: { ...(c.gestacao || {}), dataCobricao, pai, ...(isReceptora ? { mae } : {}) } }
       : { gestacao: null };
-    const categoriasArr = Array.from(categorias);
+    let categoriasArr = Array.from(categorias);
+    // Desmame já ocorrido: deixa de ser "Potro ao pé" e passa a "Potro".
+    // (A cobrança usa a data do desmame, não a categoria.)
+    if (dataDesmame && dataDesmame <= new Date().toLocaleDateString('sv-SE') && categoriasArr.includes('Potro ao pé')) {
+      categoriasArr = categoriasArr.filter(x => x !== 'Potro ao pé');
+      if (!categoriasArr.includes('Potro')) categoriasArr.unshift('Potro');
+    }
     // Mensalidade: aceita decimais. String vazia trata como 0 explicitamente
     // (não cai no fallback do valor antigo) — isso permite zerar mensalidade.
     let safeMens;
@@ -2459,7 +2534,7 @@ const EditarCavaloScreen = ({ id, setScreen, cavalos = CAVALOS, updateCavalo, de
       const mesmo = [...(ult.proprietarioIds || [])].sort().join('|') === [...selectedProprietarios].sort().join('|');
       if (!mesmo) historicoFinal = [...historicoProps.slice(0, -1), { ...ult, proprietarioIds: [...selectedProprietarios] }];
     }
-    updateCavalo(id, { nome, baia, piquete: baia, mensalidade: pagarOCusto ? 0 : safeMens, obs, sexo, pelagem, dataEntrada, nascimento: nascimento || null, proprietarioId: selectedProprietarios[0] || c.proprietarioId, proprietarioIds: selectedProprietarios, historicoProprietarios: historicoFinal, categoria: categoriasArr[0] || '', categorias: categoriasArr, maeId: isPotroAoPe ? (maeId || null) : null, pagarOCusto, ...gestacaoUpdate, nutricao: newNutricao });
+    updateCavalo(id, { nome, baia, piquete: baia, mensalidade: pagarOCusto ? 0 : safeMens, obs, sexo, pelagem, dataEntrada, nascimento: nascimento || null, proprietarioId: selectedProprietarios[0] || c.proprietarioId, proprietarioIds: selectedProprietarios, historicoProprietarios: historicoFinal, categoria: categoriasArr[0] || '', categorias: categoriasArr, maeId: (isPotroAoPe || dataDesmame) ? (maeId || null) : null, ...(dataDesmame !== (c.dataDesmame || '') ? { dataDesmame: dataDesmame || null } : {}), pagarOCusto, ...gestacaoUpdate, nutricao: newNutricao });
 
     if (nutricaoChanged && addAtividade) {
       const racaoNome = insumosProp.find(i => i.id === racaoId)?.nome || racaoId;
@@ -2935,6 +3010,36 @@ Suplementos: ${supNomes}` : ''}`;
             ))}
           </div>
         </div>
+
+        {(isPotroAoPe || categorias.has('Potro') || dataDesmame) && (
+          <div style={{ background: 'var(--card)', border: '1px solid #b45309', borderRadius: 14, padding: '14px', marginBottom: 10 }}>
+            <div style={{ fontSize: 11, fontWeight: 700, color: '#b45309', textTransform: 'uppercase', letterSpacing: '0.07em', marginBottom: 10 }}>
+              🍼 Desmame
+            </div>
+            <div style={{ fontSize: 11, color: 'var(--ink-3)', marginBottom: 5 }}>Data do desmame</div>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <input type="date" value={dataDesmame} onChange={e => setDataDesmame(e.target.value)} style={{
+                flex: 1, boxSizing: 'border-box', padding: '10px 12px', borderRadius: 10,
+                border: '1px solid var(--line)', background: 'var(--bg)',
+                fontSize: 14, color: 'var(--ink)', fontFamily: 'var(--sans)', outline: 'none',
+              }} />
+              {dataDesmame && (
+                <button onClick={() => setDataDesmame('')} style={{
+                  background: 'none', border: '1px solid var(--line)', borderRadius: 10, padding: '0 12px',
+                  fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer', fontFamily: 'var(--sans)',
+                }}>Limpar</button>
+              )}
+            </div>
+            <div style={{ fontSize: 10, color: 'var(--ink-3)', marginTop: 6, fontStyle: 'italic', lineHeight: 1.4 }}>
+              Até a véspera do desmame o potro é cobrado como ao pé (só consumo de ração/feno). A partir da data do desmame passa a pagar a mensalidade proporcional, com ração e feno inclusos.
+            </div>
+            {dataDesmame && !(Number(mensalidade) > 0) && !pagarOCusto && (
+              <div style={{ fontSize: 11, color: '#b91c1c', marginTop: 8, fontWeight: 600 }}>
+                ⚠ Informe a mensalidade do potro abaixo — sem ela, depois do desmame nada será cobrado.
+              </div>
+            )}
+          </div>
+        )}
 
         {isPotroAoPe && (
           <div style={{ background: 'var(--card)', border: '1px solid #1e40af', borderRadius: 14, padding: '14px', marginBottom: 10 }}>
@@ -5570,7 +5675,7 @@ const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [
   const [ref, setRef] = useState(faturaRef || { ano: hoje.getFullYear(), mes: hoje.getMonth() + 1 });
   const empresa = getEmpresa();
   const proprioId = getProprietarioProprioId(proprietarios, empresa);
-  const ehPotroAoPe = (c) => (c.categorias || []).includes('Potro ao pé') || c.categoria === 'Potro ao pé';
+  const ehPotroAoPe = (c) => ehPotroAoPeHoje(c);
 
   if (!proprioId) {
     return (
@@ -5884,7 +5989,7 @@ const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = []
 
   // ── Custo Fixo rateado por cavalo (mês corrente) ──
   // Potros ao pé não entram no rateio: estão associados financeiramente à mãe (1 mensalidade cobre ambos)
-  const ehPotroAoPe = (c) => (c.categorias || []).includes('Potro ao pé') || c.categoria === 'Potro ao pé';
+  const ehPotroAoPe = (c) => ehPotroAoPeHoje(c);
   const hoje = new Date();
   const mesAtual = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}`;
   const CATEGORIAS_RATEAVEIS = ['salario', 'contabilidade', 'energia', 'internet', 'extras'];

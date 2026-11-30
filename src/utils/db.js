@@ -20,6 +20,7 @@ export const fromDbCavalo = r => ({
   presente: r.presente !== false,
   dataSaida: r.data_saida || '',
   maeId: r.mae_id || null,
+  dataDesmame: r.data_desmame || '',
   mae: r.mae || '',
   pai: r.pai || '',
   pagarOCusto: !!r.pagar_o_custo,
@@ -490,6 +491,8 @@ export const toDbCavalo = c => ({
   presente: c.presente !== false,
   data_saida: c.dataSaida || null,
   mae_id: c.maeId || null,
+  // Só envia quando preenchido (coluna nova: migration_desmame.sql).
+  ...(c.dataDesmame ? { data_desmame: c.dataDesmame } : {}),
   mae: c.mae || null,
   pai: c.pai || null,
   pagar_o_custo: !!c.pagarOCusto,
@@ -1082,7 +1085,7 @@ export const toDbProgesteronaAplicacao = a => ({
 
 // ── partialToDb: mapeia apenas os campos que diferem ──────────
 
-const CAVALO_MAP    = { proprietarioId: 'proprietario_id', proprietarioIds: 'proprietario_ids', dataSaida: 'data_saida', dataEntrada: 'data_entrada', historicoGestacional: 'historico_gestacional', historicoProprietarios: 'historico_proprietarios', maeId: 'mae_id', pagarOCusto: 'pagar_o_custo' };
+const CAVALO_MAP    = { proprietarioId: 'proprietario_id', proprietarioIds: 'proprietario_ids', dataSaida: 'data_saida', dataEntrada: 'data_entrada', historicoGestacional: 'historico_gestacional', historicoProprietarios: 'historico_proprietarios', maeId: 'mae_id', dataDesmame: 'data_desmame', pagarOCusto: 'pagar_o_custo' };
 const PROPRIETARIO_MAP = { workspaceId: 'workspace_id', nomeCompleto: 'nome_completo', cadastroCompleto: 'cadastro_completo', contratoStatus: 'contrato_status', contratoDocumentId: 'contrato_document_id', contratoUrl: 'contrato_url', contratoAssinadoEm: 'contrato_assinado_em', valorResultadoRepro: 'valor_resultado_repro', valorAluguelReceptora: 'valor_aluguel_receptora' };
 const INSUMO_MAP    = { valorCompra: 'valor_compra', valorVenda: 'valor_venda', incluidoMensalidade: 'incluido_mensalidade', formaCobranca: 'forma_cobranca', valorFrasco: 'valor_frasco', validadeAposAbertaDias: 'validade_apos_aberta_dias', capacidadePorFrasco: 'capacidade_por_frasco', indutorOvulacao: 'indutor_ovulacao', workspaceId: 'workspace_id' };
 const SERVICO_MAP   = { descartaveisObrigatorios: 'descartaveis_obrigatorios', workspaceId: 'workspace_id' };
