@@ -1380,6 +1380,10 @@ const CavalosScreen = ({ setScreen, setSelected, density, cavalos = CAVALOS, set
   const getProprietarioLocal = (id) => proprietarios.find(p => p.id === id);
   const [search, setSearch] = useState('');
   const [categoriasSelecionadas, setCategoriasSelecionadas] = useState([]);
+  // Sexo é uma dimensão separada das categorias: combina com elas por E
+  // (ex.: Fêmeas + Potro = potrancas), enquanto as categorias entre si
+  // seguem por OU. Seleção única — tocar de novo na tag ativa desmarca.
+  const [sexoFiltro, setSexoFiltro] = useState(null); // null | 'M' | 'F'
 
   const presentes = cavalos.filter(c => c.presente).sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
   const ausentes = cavalos.filter(c => !c.presente).sort((a, b) => a.nome.localeCompare(b.nome, 'pt'));
@@ -1397,12 +1401,30 @@ const CavalosScreen = ({ setScreen, setSelected, density, cavalos = CAVALOS, set
   const matchCategoria = (c) => categoriasSelecionadas.length === 0 || categoriasSelecionadas.some(cat => cavaloEmCategoria(c, cat));
   const matchBusca = (c) => norm(c.nome).includes(norm(search)) || norm(c.baia).includes(norm(search));
 
-  const filteredPresentes = presentes.filter(c => matchBusca(c) && matchCategoria(c));
-  const filteredAusentes = ausentes.filter(c => matchBusca(c) && matchCategoria(c));
+  // Cavalo sem sexo informado não entra em nenhuma das duas tags.
+  const matchSexo = (c) => !sexoFiltro || c.sexo === sexoFiltro;
+  const sexosComContagem = [
+    { s: 'M', label: 'Machos', count: presentes.filter(c => c.sexo === 'M').length },
+    { s: 'F', label: 'Fêmeas', count: presentes.filter(c => c.sexo === 'F').length },
+  ].filter(x => x.count > 0);
+
+  const filteredPresentes = presentes.filter(c => matchBusca(c) && matchCategoria(c) && matchSexo(c));
+  const filteredAusentes = ausentes.filter(c => matchBusca(c) && matchCategoria(c) && matchSexo(c));
 
   const toggleCategoria = (cat) => setCategoriasSelecionadas(prev =>
     prev.includes(cat) ? prev.filter(x => x !== cat) : [...prev, cat]
   );
+  const toggleSexo = (sx) => setSexoFiltro(prev => (prev === sx ? null : sx));
+  const temFiltro = categoriasSelecionadas.length > 0 || !!sexoFiltro;
+  const limparFiltros = () => { setCategoriasSelecionadas([]); setSexoFiltro(null); };
+  const estiloChip = (ativo) => ({
+    flexShrink: 0, padding: '5px 12px', borderRadius: 16, fontSize: 11, fontWeight: 600,
+    border: `1px solid ${ativo ? 'var(--accent)' : 'var(--line)'}`,
+    background: ativo ? 'var(--accent)' : 'var(--card)',
+    color: ativo ? '#fff' : 'var(--ink-2)',
+    cursor: 'pointer', fontFamily: 'var(--sans)', whiteSpace: 'nowrap',
+    display: 'flex', alignItems: 'center', gap: 5,
+  });
 
   const renderCavalo = (c) => {
     const prop = getProprietarioLocal(c.proprietarioId);
@@ -1461,27 +1483,32 @@ const CavalosScreen = ({ setScreen, setSelected, density, cavalos = CAVALOS, set
         </div>
       </div>
 
-      {/* Chips de categoria */}
-      {categoriasComContagem.length > 0 && (
+      {/* Chips de filtro: sexo (seleção única) + categorias (múltipla) */}
+      {(sexosComContagem.length > 0 || categoriasComContagem.length > 0) && (
         <div style={{ padding: '10px 20px 0', display: 'flex', gap: 6, overflowX: 'auto', WebkitOverflowScrolling: 'touch' }}>
-          {categoriasSelecionadas.length > 0 && (
-            <button onClick={() => setCategoriasSelecionadas([])} style={{
+          {temFiltro && (
+            <button onClick={limparFiltros} style={{
               flexShrink: 0, padding: '5px 10px', borderRadius: 16, fontSize: 11, fontWeight: 600,
               border: '1px solid var(--line)', background: 'var(--soft)', color: 'var(--ink-3)',
               cursor: 'pointer', fontFamily: 'var(--sans)', whiteSpace: 'nowrap',
             }}>× Limpar</button>
           )}
+          {sexosComContagem.map(({ s: sx, label, count }) => {
+            const ativo = sexoFiltro === sx;
+            return (
+              <button key={sx} onClick={() => toggleSexo(sx)} style={estiloChip(ativo)}>
+                {ativo && <span style={{ fontSize: 10 }}>✓</span>}
+                {label} <span style={{ opacity: 0.7, fontSize: 10 }}>({count})</span>
+              </button>
+            );
+          })}
+          {sexosComContagem.length > 0 && categoriasComContagem.length > 0 && (
+            <div style={{ flexShrink: 0, width: 1, alignSelf: 'stretch', margin: '2px 2px', background: 'var(--line)' }} />
+          )}
           {categoriasComContagem.map(({ cat, count }) => {
             const ativo = categoriasSelecionadas.includes(cat);
             return (
-              <button key={cat} onClick={() => toggleCategoria(cat)} style={{
-                flexShrink: 0, padding: '5px 12px', borderRadius: 16, fontSize: 11, fontWeight: 600,
-                border: `1px solid ${ativo ? 'var(--accent)' : 'var(--line)'}`,
-                background: ativo ? 'var(--accent)' : 'var(--card)',
-                color: ativo ? '#fff' : 'var(--ink-2)',
-                cursor: 'pointer', fontFamily: 'var(--sans)', whiteSpace: 'nowrap',
-                display: 'flex', alignItems: 'center', gap: 5,
-              }}>
+              <button key={cat} onClick={() => toggleCategoria(cat)} style={estiloChip(ativo)}>
                 {ativo && <span style={{ fontSize: 10 }}>✓</span>}
                 {cat} <span style={{ opacity: 0.7, fontSize: 10 }}>({count})</span>
               </button>
