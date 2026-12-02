@@ -13,8 +13,8 @@
 // não é comprada pelo haras.
 
 import React, { useMemo, useState, useEffect } from 'react';
-import { TopBar, consumoDiarioCavaloLive, ehRacaoSaca30 } from './screens';
-import { calcPedidoRacao, parseNumeroBR, paraKg, hojeIso, DIAS_MES, KG_SACO } from './utils/pedidoRacao';
+import { TopBar, consumoDiarioCavaloLive } from './screens';
+import { calcPedidoRacao, parseNumeroBR, paraKg, kgPorSacoDe, hojeIso, DIAS_MES } from './utils/pedidoRacao';
 
 // Estoque e data de entrega ficam salvos neste aparelho. Cada estoque leva
 // junto a data em que foi informado: um número antigo não pode passar por
@@ -86,8 +86,8 @@ export function PedidoRacaoScreen({ setScreen, cavalos = [], insumos = [] }) {
   const { racoes, soDoDono, semConversao } = useMemo(() => {
     const mapa = new Map();
     const naoConv = new Map();
-    const pegar = (id, nome) => {
-      if (!mapa.has(id)) mapa.set(id, { insumoId: id, nome, kgDia: 0, cavalos: new Set(), doDono: new Set() });
+    const pegar = (id, nome, ins) => {
+      if (!mapa.has(id)) mapa.set(id, { insumoId: id, nome, ins, kgDia: 0, cavalos: new Set(), doDono: new Set() });
       return mapa.get(id);
     };
     for (const cav of cavalos) {
@@ -104,7 +104,7 @@ export function PedidoRacaoScreen({ setScreen, cavalos = [], insumos = [] }) {
         const kg = ehPrincipal ? (Number(l.qtdDia) || 0) : paraKg(l.qtdDia, l.unidade);
         if (kg == null) { naoConv.set(nome, l.unidade); continue; }
         if (!(kg > 0)) continue;
-        const r = pegar(l.insumoId, nome);
+        const r = pegar(l.insumoId, nome, ins);
         if (doDono.has(l.insumoId)) r.doDono.add(cav.id);
         else { r.kgDia += kg; r.cavalos.add(cav.id); }
       }
@@ -124,15 +124,17 @@ export function PedidoRacaoScreen({ setScreen, cavalos = [], insumos = [] }) {
     const e = estoques[r.insumoId] || { txt: '', data: null };
     const estoque = parseNumeroBR(e.txt);
     const dataEstoque = e.data || hoje;
-    const emSacos = ehRacaoSaca30(r.nome);
-    const calc = estoque == null ? null : calcPedidoRacao({ kgDia: r.kgDia, estoqueHoje: estoque, dataEstoque, dataEntrega, hoje });
-    return { ...r, estoqueTxt: e.txt, estoque, dataEstoque, contadoAntes: dataEstoque !== hoje, emSacos, calc };
+    // Peso do saco vem do cadastro da ração (Insumos → Peso do saco).
+    const kgSaco = kgPorSacoDe(r.ins);
+    const emSacos = !!kgSaco;
+    const calc = estoque == null ? null : calcPedidoRacao({ kgDia: r.kgDia, estoqueHoje: estoque, dataEstoque, dataEntrega, hoje, kgSaco: kgSaco || undefined });
+    return { ...r, estoqueTxt: e.txt, estoque, dataEstoque, contadoAntes: dataEstoque !== hoje, kgSaco, emSacos, calc };
   });
   const prontas = linhas.filter(l => l.calc && !l.calc.pendente);
   const faltando = prontas.filter(l => l.calc.faltaAteEntrega > 0);
 
   const textoPedido = (l) => (l.emSacos
-    ? `${l.calc.pedidoSacos} ${plural(l.calc.pedidoSacos, 'saco', 'sacos')} (${fmtNum(l.calc.pedidoSacos * KG_SACO)} kg)`
+    ? `${l.calc.pedidoSacos} ${plural(l.calc.pedidoSacos, 'saco', 'sacos')} (${fmtNum(l.calc.pedidoSacos * l.kgSaco)} kg)`
     : `${fmtNum(l.calc.pedidoKgArred)} kg`);
 
   return (
@@ -219,7 +221,13 @@ export function PedidoRacaoScreen({ setScreen, cavalos = [], insumos = [] }) {
             )}
             {l.emSacos && l.estoque != null && l.estoque > 0 && (
               <div style={{ fontSize: 10, color: 'var(--ink-3)', marginTop: 4 }}>
-                ≈ {fmtNum(l.estoque / KG_SACO)} sacos de {KG_SACO} kg
+                ≈ {fmtNum(l.estoque / l.kgSaco)} sacos de {fmtNum(l.kgSaco)} kg
+              </div>
+            )}
+
+            {!l.emSacos && (
+              <div style={{ fontSize: 10, color: 'var(--ink-3)', marginTop: 4 }}>
+                Para ver o pedido em sacos, cadastre o peso do saco desta ração em Cadastros → Insumos.
               </div>
             )}
 
@@ -259,7 +267,7 @@ export function PedidoRacaoScreen({ setScreen, cavalos = [], insumos = [] }) {
                   valor={l.calc.pedidoKg > 0 ? textoPedido(l) : 'não precisa'}
                   cor={l.calc.pedidoKg > 0 ? 'var(--accent)' : 'var(--ink-3)'}
                   sub={l.calc.pedidoKg > 0 && l.emSacos
-                    ? `${fmtNum(l.calc.pedidoKg)} kg arredondados para sacos inteiros`
+                    ? `${fmtNum(l.calc.pedidoKg)} kg arredondados para sacos inteiros de ${fmtNum(l.kgSaco)} kg`
                     : 'Uso do mês − estoque no dia da entrega'}
                 />
               </div>

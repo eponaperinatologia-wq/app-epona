@@ -67,6 +67,7 @@ export const fromDbInsumo = r => ({
   valorFrasco: Number(r.valor_frasco) || 0,
   validadeAposAbertaDias: Number(r.validade_apos_aberta_dias) || 0,
   capacidadePorFrasco: Number(r.capacidade_por_frasco) || 0,
+  kgPorSaco: Number(r.kg_por_saco) || 0,
   indutorOvulacao: !!r.indutor_ovulacao,
   workspaceId: r.workspace_id || 'haras',
 });
@@ -525,6 +526,9 @@ export const toDbInsumo = i => ({
   valor_frasco: Number(i.valorFrasco) || 0,
   validade_apos_aberta_dias: Number(i.validadeAposAbertaDias) || 0,
   capacidade_por_frasco: Number(i.capacidadePorFrasco) || 0,
+  // Só ração tem peso de saco. Os demais insumos nem levam a coluna, assim
+  // salvá-los não depende da migração migration_insumos_kg_por_saco.sql.
+  ...(i.categoria === 'racao' ? { kg_por_saco: Number(i.kgPorSaco) > 0 ? Number(i.kgPorSaco) : null } : {}),
   indutor_ovulacao: !!i.indutorOvulacao,
   workspace_id: i.workspaceId || 'haras',
 });
@@ -1087,7 +1091,7 @@ export const toDbProgesteronaAplicacao = a => ({
 
 const CAVALO_MAP    = { proprietarioId: 'proprietario_id', proprietarioIds: 'proprietario_ids', dataSaida: 'data_saida', dataEntrada: 'data_entrada', historicoGestacional: 'historico_gestacional', historicoProprietarios: 'historico_proprietarios', maeId: 'mae_id', dataDesmame: 'data_desmame', pagarOCusto: 'pagar_o_custo' };
 const PROPRIETARIO_MAP = { workspaceId: 'workspace_id', nomeCompleto: 'nome_completo', cadastroCompleto: 'cadastro_completo', contratoStatus: 'contrato_status', contratoDocumentId: 'contrato_document_id', contratoUrl: 'contrato_url', contratoAssinadoEm: 'contrato_assinado_em', valorResultadoRepro: 'valor_resultado_repro', valorAluguelReceptora: 'valor_aluguel_receptora' };
-const INSUMO_MAP    = { valorCompra: 'valor_compra', valorVenda: 'valor_venda', incluidoMensalidade: 'incluido_mensalidade', formaCobranca: 'forma_cobranca', valorFrasco: 'valor_frasco', validadeAposAbertaDias: 'validade_apos_aberta_dias', capacidadePorFrasco: 'capacidade_por_frasco', indutorOvulacao: 'indutor_ovulacao', workspaceId: 'workspace_id' };
+const INSUMO_MAP    = { valorCompra: 'valor_compra', valorVenda: 'valor_venda', incluidoMensalidade: 'incluido_mensalidade', formaCobranca: 'forma_cobranca', valorFrasco: 'valor_frasco', validadeAposAbertaDias: 'validade_apos_aberta_dias', capacidadePorFrasco: 'capacidade_por_frasco', kgPorSaco: 'kg_por_saco', indutorOvulacao: 'indutor_ovulacao', workspaceId: 'workspace_id' };
 const SERVICO_MAP   = { descartaveisObrigatorios: 'descartaveis_obrigatorios', workspaceId: 'workspace_id' };
 const PARTO_MAP     = { eguaId: 'egua_id', potroId: 'potro_id', sexoPotro: 'sexo_potro', nomePotro: 'nome_potro', pesoPotro: 'peso_potro', mamouColostro: 'mamou_colostro', horaPrimeiroLeite: 'hora_primeiro_leite', insumosParto: 'insumos_parto' };
 const FUNCIONARIO_MAP = { salarioBase: 'salario_base', regimePagamento: 'regime_pagamento', encargosPct: 'encargos_pct' };

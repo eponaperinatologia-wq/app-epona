@@ -24,7 +24,26 @@
 // pedido seria pedir ração para dias que já terão passado.
 
 export const DIAS_MES = 30;
-export const KG_SACO = 30;
+export const KG_SACO = 30; // saco padrão, usado só na regra antiga por nome
+
+// Regra antiga, anterior ao cadastro do peso do saco: Potros Prime e Pro
+// Horse eram reconhecidos pelo nome como saco de 30 kg.
+const semAcento = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+export function ehRacaoSaca30PorNome(nome) {
+  const n = semAcento(nome);
+  return n.includes('potros prime') || n.includes('prohorse') || n.includes('pro horse');
+}
+
+// Peso do saco da ração, em kg, ou null se ela não é tratada em sacos.
+// Vale o cadastro (Insumos → Peso do saco, só para categoria ração). Sem
+// cadastro, cai na regra antiga por nome, para nada mudar na tela antes de
+// alguém preencher o campo.
+export function kgPorSacoDe(ins) {
+  if (!ins) return null;
+  const kg = Number(ins.kgPorSaco);
+  if (ins.categoria === 'racao' && kg > 0) return kg;
+  return ehRacaoSaca30PorNome(ins.nome) ? KG_SACO : null;
+}
 
 export const hojeIso = () => new Date().toLocaleDateString('sv-SE');
 
@@ -85,7 +104,7 @@ export function paraKg(qtd, unidade) {
 
 // Uma ração. kgDia = consumo diário somado de todos os cavalos presentes
 // que comem essa ração. estoqueHoje em kg, contado em dataEstoque.
-export function calcPedidoRacao({ kgDia, estoqueHoje, dataEstoque, dataEntrega, hoje = hojeIso(), diasMes = DIAS_MES }) {
+export function calcPedidoRacao({ kgDia, estoqueHoje, dataEstoque, dataEntrega, hoje = hojeIso(), diasMes = DIAS_MES, kgSaco = KG_SACO }) {
   const consumo = Math.max(0, Number(kgDia) || 0);
   const estoque = Math.max(0, Number(estoqueHoje) || 0);
   const usoMes = r6(consumo * diasMes);
@@ -114,6 +133,6 @@ export function calcPedidoRacao({ kgDia, estoqueHoje, dataEstoque, dataEntrega, 
     usoAteEntrega, estoqueNaEntrega, faltaAteEntrega, dataAcaba,
     usoMes, pedidoKg,
     pedidoKgArred: tetoSeguro(pedidoKg),
-    pedidoSacos: tetoSeguro(pedidoKg / KG_SACO),
+    pedidoSacos: kgSaco > 0 ? tetoSeguro(pedidoKg / kgSaco) : null,
   };
 }

@@ -4,6 +4,7 @@ import { Icon, CATEGORIA_ICONS } from './icons';
 import { getEmpresa, saveEmpresa, isProprietarioProprio, getProprietarioProprioId } from './utils/empresa';
 import { gerarPdfFatura, nomePdfFatura } from './utils/pdfFatura';
 import { NOMES_SERVICOS_INTERNOS } from './utils/cobrancasRepro';
+import { kgPorSacoDe } from './utils/pedidoRacao';
 import { criarCredencialProprietario } from './auth-proprietario';
 import {
   CAVALOS, PROPRIETARIOS, INSUMOS, CATEGORIAS_CAVALO, CATEGORIAS_INSUMOS,
@@ -5644,9 +5645,9 @@ const EstoqueSubScreen = ({ cavalos = [], insumos = [], estoqueCompras = [], add
                 {estoqueAtual % 1 === 0 ? estoqueAtual : estoqueAtual.toFixed(1)} {ins.unidade || 'un'} em estoque
                 {qtdDiaTotal > 0 && ` · ${qtdDiaTotal % 1 === 0 ? qtdDiaTotal : qtdDiaTotal.toFixed(2)} ${ins.unidade || 'un'}/dia`}
               </div>
-              {ehRacaoSaca30(ins.nome) && (ins.unidade || 'un') === 'kg' && (
+              {(ins.unidade || 'un') === 'kg' && kgPorSacoDe(ins) && (
                 <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 1, fontStyle: 'italic' }}>
-                  {fmtSacos(estoqueAtual)} (30 kg) em estoque{qtdDiaTotal > 0 ? ` · ${((qtdDiaTotal * 30) / 30).toFixed(2).replace('.', ',')} sacos consumidos/mês` : ''}
+                  {fmtSacos(estoqueAtual, kgPorSacoDe(ins))} ({kgPorSacoDe(ins)} kg) em estoque{qtdDiaTotal > 0 ? ` · ${((qtdDiaTotal * 30) / kgPorSacoDe(ins)).toFixed(2).replace('.', ',')} sacos consumidos/mês` : ''}
                 </div>
               )}
             </div>
@@ -5669,7 +5670,7 @@ const EstoqueSubScreen = ({ cavalos = [], insumos = [], estoqueCompras = [], add
                   <div style={{ flex: 1, minWidth: 0 }}>
                     <div style={{ fontSize: 13, color: 'var(--ink)', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                       {c.qtd % 1 === 0 ? c.qtd : c.qtd.toFixed(2)} {c.unidade}
-                      {ehRacaoSaca30(ins.nome) && c.unidade === 'kg' && <span style={{ fontSize: 10, color: 'var(--ink-3)' }}>({fmtSacos(c.qtd)})</span>}
+                      {c.unidade === 'kg' && kgPorSacoDe(ins) && <span style={{ fontSize: 10, color: 'var(--ink-3)' }}>({fmtSacos(c.qtd, kgPorSacoDe(ins))})</span>}
                       {c.fornecedor ? ` · ${c.fornecedor}` : ''}
                       {c.tipo === 'ajuste' && <span style={{ fontSize: 10, background: '#fef9c3', color: '#854d0e', border: '1px solid #fde68a', borderRadius: 5, padding: '1px 5px' }}>saldo inicial</span>}
                     </div>
@@ -5927,15 +5928,11 @@ const FinanceiroScreen = ({ setScreen, setSelected, registros, insumos, propriet
 // ─────────────────────────────────────────────────────────────
 // CONSUMO · Projeção nutricional por período
 // ─────────────────────────────────────────────────────────────
-// Rações em saco de 30kg (Potros Prime e Pro Horse)
-const ehRacaoSaca30 = (nome) => {
-  if (!nome) return false;
-  const n = norm(nome);
-  return n.includes('potros prime') || n.includes('prohorse') || n.includes('pro horse');
-};
-const fmtSacos = (kg) => {
-  if (kg <= 0) return '';
-  const sacos = kg / 30;
+// Quantidade em sacos. O peso do saco vem do cadastro da ração
+// (kgPorSacoDe em utils/pedidoRacao.js); 30 kg é só o padrão antigo.
+const fmtSacos = (kg, kgSaco = 30) => {
+  if (kg <= 0 || !(kgSaco > 0)) return '';
+  const sacos = kg / kgSaco;
   if (Math.abs(sacos - Math.round(sacos)) < 0.05) return `≈ ${Math.round(sacos)} saco${Math.round(sacos) !== 1 ? 's' : ''}`;
   return `≈ ${sacos.toFixed(2).replace('.', ',')} sacos`;
 };
@@ -6125,7 +6122,7 @@ const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = []
 
   const porInsumo = {};
   rows.forEach(r => r.linhas.forEach(l => {
-    if (!porInsumo[l.nome]) porInsumo[l.nome] = { qtd: 0, unidade: l.unidade, valor: 0 };
+    if (!porInsumo[l.nome]) porInsumo[l.nome] = { qtd: 0, unidade: l.unidade, valor: 0, insumoId: l.insumoId };
     porInsumo[l.nome].qtd += l.qtdDia * p.dias;
     porInsumo[l.nome].valor += l.valorUnit * l.qtdDia * p.dias;
   }));
@@ -6231,13 +6228,14 @@ const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = []
           <div style={{ fontSize: 12, fontWeight: 700, color: 'var(--ink-2)', marginBottom: 8 }}>Totais por insumo</div>
           <div style={{ background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14, overflow: 'hidden' }}>
             {Object.entries(porInsumo).map(([nome, info], idx, arr) => {
-              const mostrarSacos = ehRacaoSaca30(nome) && info.unidade === 'kg';
+              const kgSaco = info.unidade === 'kg' ? kgPorSacoDe(insumos.find(i => i.id === info.insumoId)) : null;
+              const mostrarSacos = !!kgSaco;
               return (
                 <div key={nome} style={{ display: 'flex', justifyContent: 'space-between', padding: '10px 14px', borderBottom: idx < arr.length - 1 ? '1px solid var(--line)' : 'none' }}>
                   <span style={{ fontSize: 13, color: 'var(--ink)' }}>{nome}</span>
                   <span style={{ fontSize: 13, color: 'var(--ink-2)', fontWeight: 600, textAlign: 'right' }}>
                     {info.qtd % 1 === 0 ? info.qtd : info.qtd.toFixed(1)} {info.unidade} · {formatBRL(info.valor)}
-                    {mostrarSacos && <div style={{ fontSize: 10, color: 'var(--ink-3)', fontWeight: 400, marginTop: 2 }}>{fmtSacos(info.qtd)} (30 kg)</div>}
+                    {mostrarSacos && <div style={{ fontSize: 10, color: 'var(--ink-3)', fontWeight: 400, marginTop: 2 }}>{fmtSacos(info.qtd, kgSaco)} ({kgSaco} kg)</div>}
                   </span>
                 </div>
               );
@@ -6342,14 +6340,15 @@ const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = []
                         const qtdTotal = l.qtdDia * p.dias;
                         const valorTotal = l.valorUnit * qtdTotal;
                         const valorRateado = share > 1 ? valorTotal / share : valorTotal;
-                        const mostrarSacos = ehRacaoSaca30(l.nome) && l.unidade === 'kg';
+                        const kgSaco = l.unidade === 'kg' ? kgPorSacoDe(insumos.find(i => i.id === l.insumoId)) : null;
+                        const mostrarSacos = !!kgSaco;
                         return (
                           <div key={l.insumoId} style={{ display: 'flex', justifyContent: 'space-between', padding: '2px 0', borderTop: '1px solid var(--line)' }}>
                             <span style={{ fontSize: 11, color: 'var(--ink-2)' }}>{l.nome}</span>
                             <span style={{ fontSize: 11, color: 'var(--ink-3)', textAlign: 'right' }}>
                               {qtdTotal % 1 === 0 ? qtdTotal : qtdTotal.toFixed(1)} {l.unidade}
                               {' · '}{formatBRL(valorRateado)}
-                              {mostrarSacos && <div style={{ fontSize: 9, color: 'var(--ink-3)', marginTop: 1 }}>{fmtSacos(qtdTotal)}</div>}
+                              {mostrarSacos && <div style={{ fontSize: 9, color: 'var(--ink-3)', marginTop: 1 }}>{fmtSacos(qtdTotal, kgSaco)}</div>}
                             </span>
                           </div>
                         );
@@ -7087,7 +7086,7 @@ const TableRow = ({ left, sub, right }) => (
 export {
   fmtDataHora,
   // Usados pelo Pedido de ração (pedido-racao.jsx), para o consumo bater com o Consumo
-  consumoDiarioCavaloLive, ehRacaoSaca30,
+  consumoDiarioCavaloLive,
   TopBar, TabBar, OperacionalTabBar, HorseAvatar, DetailRow, NutritionRow, ActivityRow,
   HomeScreen, HistoricoScreen, CavalosScreen, CavaloDetalheScreen, EditarCavaloScreen, AddCavaloScreen,
   ProprietarioScreen,

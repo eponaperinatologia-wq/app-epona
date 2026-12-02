@@ -72,6 +72,11 @@ function InsumoForm({ initialValues, onSave, onBack, title, insumos, onDelete })
   // 'frasco_ao_abrir': cobra 1 frasco inteiro no momento em que abre; doses
   // seguintes usam o mesmo frasco até esgotar ou vencer. Ver Fase 4+ do fluxo.
   const [formaCobranca, setFormaCobranca] = useState(initialValues.formaCobranca || 'por_uso');
+  // Peso do saco (só ração): usado no Pedido de ração e no Consumo para
+  // mostrar quantidades em sacos.
+  const [kgPorSacoStr, setKgPorSacoStr] = useState(
+    Number(initialValues.kgPorSaco) > 0 ? String(initialValues.kgPorSaco) : ''
+  );
   const [capacidadePorFrascoStr, setCapacidadePorFrascoStr] = useState(
     initialValues.capacidadePorFrasco != null ? String(initialValues.capacidadePorFrasco) : ''
   );
@@ -140,7 +145,10 @@ function InsumoForm({ initialValues, onSave, onBack, title, insumos, onDelete })
   const markupNum = parseNum(markupStr);
   const capacidadeNum = parseNum(capacidadePorFrascoStr);
   const validadeNum = parseNum(validadeAposAbertaDiasStr);
-  const canSave = nome.trim()
+  const kgPorSacoNum = parseNum(kgPorSacoStr);
+  const kgPorSacoOk = categoria !== 'racao' || kgPorSacoStr.trim() === ''
+    || (Number.isFinite(kgPorSacoNum) && kgPorSacoNum > 0);
+  const canSave = nome.trim() && kgPorSacoOk
     && Number.isFinite(valorVendaNum) && valorVendaNum >= 0
     && (formaCobranca !== 'frasco_ao_abrir' || (
       Number.isFinite(capacidadeNum) && capacidadeNum > 0
@@ -171,6 +179,8 @@ function InsumoForm({ initialValues, onSave, onBack, title, insumos, onDelete })
         // valor_frasco derivado: valor por dose × capacidade. Guardo pra facilitar
         // relatórios; a cobrança real ainda usa valorVenda × capacidade no fluxo.
         valorFrasco: formaCobranca === 'frasco_ao_abrir' ? (valorVendaNum * capacidadeNum) : 0,
+        // Só ração tem peso de saco; para os demais fica de fora do envio.
+        kgPorSaco: categoria === 'racao' ? (kgPorSacoNum > 0 ? kgPorSacoNum : null) : undefined,
       });
     } finally {
       setSaving(false);
@@ -227,6 +237,21 @@ function InsumoForm({ initialValues, onSave, onBack, title, insumos, onDelete })
             style={inputSt}
           />
         </Field>
+
+        {categoria === 'racao' && (
+          <Field label="Peso do saco (kg)">
+            <input
+              value={kgPorSacoStr} onChange={e => setKgPorSacoStr(e.target.value)}
+              inputMode="decimal" placeholder="Ex.: 30"
+              style={inputSt}
+            />
+            <div style={{ fontSize: 11, color: kgPorSacoOk ? 'var(--ink-3)' : '#b91c1c', marginTop: 5, lineHeight: 1.4 }}>
+              {kgPorSacoOk
+                ? 'Usado no Pedido de ração e no Consumo para mostrar a quantidade em sacos. Deixe em branco se a ração não é vendida em saco.'
+                : 'Informe um peso maior que zero, ou deixe em branco.'}
+            </div>
+          </Field>
+        )}
 
         {/* Forma de cobrança */}
         <Field label="Forma de cobrança">
