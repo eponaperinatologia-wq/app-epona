@@ -28,6 +28,7 @@ import { RegistrarHub, RegistrarPorCavalo, RegistrarPorInsumo, RegistrarPorSetor
 import { LoginScreen, ROLE_COLORS } from './auth';
 import { NutricionalScreen } from './nutricional';
 import { InsumosProprietarioScreen } from './insumos-proprietario';
+import { PedidoRacaoScreen } from './pedido-racao';
 import { coberturaGeral, anotarInsumosDoDono } from './utils/insumosProp';
 import { FuncionariosScreen, FuncionarioDetalheScreen, PlannerScreen, MinhaContaScreen } from './funcionarios';
 import { CadVetsExternosScreen } from './repro-admin';
@@ -2504,7 +2505,7 @@ const loadAllData = async (user = currentUser) => {
     if (tab === 'home' && !['historico'].includes(screen)) setScreen('home');
     if (tab === 'cavalos' && !['addCavalo', 'cavaloDetalhe', 'editarCavalo'].includes(screen)) setScreen('cavalos');
     if (tab === 'cadastros' && !['cadProprietarios','cadCavalos','cadInsumos','cadMensalidades','cadServicos','cadEmpresa','addInsumo','editarInsumo'].includes(screen)) setScreen('cadastros');
-    if (tab === 'faturas' && !['faturaDetalhe', 'consumo'].includes(screen)) setScreen('faturas');
+    if (tab === 'faturas' && !['faturaDetalhe', 'consumo', 'pedidoRacao'].includes(screen)) setScreen('faturas');
     if (tab === 'nutricional' && !['editarCavalo', 'cavaloDetalhe'].includes(screen)) setScreen('nutricional');
     if (tab === 'avisos')    setScreen('avisos');
     if (tab === 'equipe')    setScreen('planner');
@@ -2818,6 +2819,7 @@ const loadAllData = async (user = currentUser) => {
   else if (screen === 'cadMensalidades') content = <CadMensalidadesScreen setScreen={goScreen} cavalos={cavalosHaras} />;
   else if (screen === 'cadEmpresa') content = <CadEmpresaScreen setScreen={goScreen} empresaInfo={empresaInfo} onSave={updateEmpresaInfo} />;
   else if (screen === 'faturas') content = <FinanceiroScreen setScreen={goScreen} setSelected={setSelected} registros={registrosH} insumos={insumos} proprietarios={proprietariosHaras} cavalos={cavalosHaras} movimentacoes={movimentacoesH} faturaRef={faturaRef} setFaturaRef={setFaturaRef} faturasFechadas={faturasFechadas} procedimentos={procedimentosH} servicos={servicos} lancamentos={lancamentos} addLancamento={addLancamento} updateLancamento={updateLancamento} deleteLancamento={deleteLancamento} recorrencias={recorrencias} addRecorrencia={addRecorrencia} deleteRecorrencia={deleteRecorrencia} updateRecorrencia={updateRecorrencia} estoqueCompras={estoqueCompras} addEstoqueCompra={addEstoqueCompra} deleteEstoqueCompra={deleteEstoqueCompra} currentUser={currentUser} custosFixos={custosFixos} updateCustoFixo={updateCustoFixo} proprietariosTodos={proprietarios} cavalosTodos={cavalos} empresaInfo={empresaInfo} updateEmpresaInfo={updateEmpresaInfo} />;
+  else if (screen === 'pedidoRacao') content = <PedidoRacaoScreen setScreen={goScreen} cavalos={cavalosHaras} insumos={insumos} />;
   else if (screen === 'consumo') content = <ConsumoScreen setScreen={goScreen} cavalos={cavalosHaras} insumos={insumos} custosFixos={custosFixos} proprietarios={proprietariosHaras} />;
   else if (screen === 'custosFixos') content = <CustosFixosScreen custosFixos={custosFixos} funcionarios={funcionarios} cavalos={cavalosHaras} addCustoFixo={addCustoFixo} updateCustoFixo={updateCustoFixo} deleteCustoFixo={deleteCustoFixo} onBack={() => goScreen('faturas')} />;
   else if (screen === 'faturaDetalhe') content = <FaturaDetalheScreen key={`fd_${selected}_${faturaRef?.ano}_${faturaRef?.mes}`} id={selected} setScreen={goScreen} setSelected={setSelected} registros={registrosH} proprietarios={proprietariosHaras} cavalos={cavalosHaras} insumos={insumos} movimentacoes={movimentacoesH} faturaRef={faturaRef} faturasFechadas={faturasFechadas} addFaturaFechada={addFaturaFechada} removeFaturaFechada={removeFaturaFechada} currentUser={currentUser} empresaInfo={empresaInfo} procedimentos={procedimentosH} servicos={servicos} deleteRegistro={deleteRegistro} updateRegistro={updateRegistro} deleteProcedimento={deleteProcedimento} custosFixos={custosFixos} setMesRegistroDestino={setMesRegistroDestino} />;

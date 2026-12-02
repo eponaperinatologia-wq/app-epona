@@ -6182,6 +6182,17 @@ const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = []
         </div>
       </div>
 
+      {/* Pedido de ração */}
+      <div style={{ padding: '0 16px', marginBottom: 8 }}>
+        <div onClick={() => setScreen('pedidoRacao')} style={{ cursor: 'pointer', background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14, padding: '12px 16px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <div style={{ fontSize: 11, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '0.07em' }}>Pedido de ração</div>
+            <div style={{ fontSize: 13, color: 'var(--ink)', marginTop: 2 }}>Quanto pedir de cada ração até a próxima entrega</div>
+          </div>
+          <div style={{ fontSize: 20, color: 'var(--ink-3)' }}>›</div>
+        </div>
+      </div>
+
       {/* Custo fixo rateado / cavalo no período */}
       <div style={{ padding: '0 16px', marginBottom: 8 }}>
         <div onClick={() => setScreen('custosFixos')} style={{ cursor: 'pointer', background: 'linear-gradient(135deg, #3d6043, #2d4a32)', borderRadius: 14, padding: '12px 16px', color: '#fff', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -7075,6 +7086,8 @@ const TableRow = ({ left, sub, right }) => (
 
 export {
   fmtDataHora,
+  // Usados pelo Pedido de ração (pedido-racao.jsx), para o consumo bater com o Consumo
+  consumoDiarioCavaloLive, ehRacaoSaca30,
   TopBar, TabBar, OperacionalTabBar, HorseAvatar, DetailRow, NutritionRow, ActivityRow,
   HomeScreen, HistoricoScreen, CavalosScreen, CavaloDetalheScreen, EditarCavaloScreen, AddCavaloScreen,
   ProprietarioScreen,
