@@ -1,20 +1,24 @@
-// botijao-repro.jsx — Botijão de sêmen do Epona Repro Team (pedido da
-// usuária, 05/12/2026).
+// botijao-repro.jsx — Botijão de sêmen do Epona Repro Team (pedido de
+// 05/12/2026).
 //
 // Estoque de palhetas organizado em botijão → canister → andar (cima/baixo).
-// Botijões e lotes de palhetas ficam na tabela botijao_repro
-// (migration_botijao_repro.sql), com tipo 'botijao' ou 'botijao_palheta'.
-// Cada botijão é de um vet e usa a cor dele no app.
+// Botijões, lotes de palhetas e movimentações ficam na tabela botijao_repro
+// (migration_botijao_repro.sql), com tipo 'botijao', 'botijao_palheta' ou
+// 'botijao_movimento'. Cada botijão é de um vet e usa a cor dele no app.
 //
-// O saldo de cada lote não é um número que se decrementa: é a quantidade
-// cadastrada menos o que as inseminações registraram em
-// dados.palhetasEstoque. Apagar ou editar a IA devolve as palhetas sozinho,
-// e dois aparelhos registrando ao mesmo tempo não sobrescrevem um ao outro.
+// O saldo de cada lote não é um número que se decrementa: é o que entrou
+// (cadastro + entradas + correções) menos as saídas por outro motivo e o que
+// as inseminações registraram em dados.palhetasEstoque. Cada movimentação é
+// uma linha nova, então dois aparelhos ao mesmo tempo não sobrescrevem um
+// ao outro, e o histórico guarda tudo: saída cancelada fica marcada, lote
+// excluído continua lá. Apagar ou editar a IA devolve as palhetas sozinho;
+// a IA apagada continua no histórico, riscada.
 import React, { useState, useMemo, useEffect, useRef, useContext, createContext } from 'react';
 import { Icon } from './icons';
 
 export const TIPO_BOTIJAO = 'botijao';
 export const TIPO_PALHETA_BOTIJAO = 'botijao_palheta';
+export const TIPO_MOVIMENTO_BOTIJAO = 'botijao_movimento';
 export const CANISTERS_PADRAO = 6;
 const MAX_CANISTERS = 30;
 // Ids fixos: dois aparelhos abrindo a tela ao mesmo tempo não duplicam.
@@ -86,7 +90,7 @@ export function fromDbBotijaoRepro(r) {
   }
   return {
     id: r?.id, tipo: r?.tipo, dados, autor: r?.autor || '', vetId: r?.vet_id || null,
-    data, workspaceId: r?.workspace_id || 'repro',
+    data, criadoEm: r?.created_at || null, workspaceId: r?.workspace_id || 'repro',
   };
 }
 export const toDbBotijaoRepro = (n) => ({
@@ -120,10 +124,79 @@ export function loteDe(row) {
     garanhao: String(d.garanhao || '').trim(),
     cor: String(d.cor || '').trim(),
     proprietario: String(d.proprietario || '').trim(),
+    // Palhetas do cadastro (a primeira entrada). As outras entradas, as
+    // saídas e as correções são movimentações.
     quantidade: Math.max(0, Math.floor(Number(d.quantidade) || 0)),
     observacao: String(d.observacao || '').trim(),
     data: row?.data || null,
+    dataEntrada: d.dataEntrada || row?.data || null,
+    criadoEm: row?.criadoEm || null,
+    autor: row?.autor || '',
+    // Excluído: sai do botijão, mas fica no histórico.
+    removido: !!d.removido,
+    removidoEm: d.removidoEm || null,
+    removidoPor: d.removidoPor || '',
+    saldoAoExcluir: Math.max(0, Math.floor(Number(d.saldoAoExcluir) || 0)),
   };
+}
+
+// Movimentação de um lote que não é IA: 'entrada' (mais palhetas), 'saida'
+// (por outro motivo: outro botijão, outro veterinário…), 'ajuste' (correção
+// da quantidade, com sinal) ou 'transferencia' (troca de lugar).
+// 'ia_apagada' só registra que uma IA com palhetas do botijão foi apagada
+// (as palhetas já voltam sozinhas, porque a IA deixa de contar).
+const TIPOS_MOVIMENTO = ['entrada', 'saida', 'ajuste', 'transferencia', 'ia_apagada'];
+export function movimentoDe(row) {
+  const d = row?.dados || {};
+  const tipo = TIPOS_MOVIMENTO.includes(d.tipo) ? d.tipo : 'ajuste';
+  const q = tipo === 'ia_apagada' ? 0 : Math.trunc(Number(d.qtd) || 0);
+  return {
+    id: row?.id,
+    loteId: d.loteId || null,
+    tipo,
+    qtd: tipo === 'ajuste' ? q : Math.abs(q),
+    motivo: String(d.motivo || '').trim(),
+    data: d.data || row?.data || null,
+    criadoEm: row?.criadoEm || null,
+    autor: row?.autor || '',
+    vetId: row?.vetId || null,
+    local: d.local || null,
+    de: d.de || null,
+    para: d.para || null,
+    cancelado: !!d.cancelado,
+    canceladoEm: d.canceladoEm || null,
+    canceladoPor: d.canceladoPor || '',
+    ia: tipo === 'ia_apagada' ? (d.ia || {}) : null,
+  };
+}
+
+// Dados da movimentação que guarda uma IA apagada (null se ela não tirou
+// palhetas do botijão). Vai com a cópia de cada lote, a égua, o local e o vet.
+export function dadosIaApagada(reg, data = hojeIso()) {
+  if (!reg || reg.tipo !== 'inseminacao_artificial') return null;
+  const palhetas = (Array.isArray(reg.dados?.palhetasEstoque) ? reg.dados.palhetasEstoque : [])
+    .filter(u => u?.loteId && Math.floor(Number(u.qtd) || 0) > 0);
+  if (!palhetas.length) return null;
+  return {
+    loteId: palhetas[0].loteId, tipo: 'ia_apagada', qtd: 0, data,
+    ia: {
+      registroId: reg.id, data: reg.data || null, eguaId: reg.eguaId || null, localId: reg.localId || null,
+      vetId: reg.vetId || null, autor: reg.autor || '', palhetas,
+    },
+  };
+}
+
+// Soma das movimentações de cada lote (canceladas não contam).
+export function movimentosPorLote(movimentosRows = []) {
+  const out = {};
+  for (const m of (movimentosRows || []).map(movimentoDe)) {
+    if (!m.loteId || m.cancelado) continue;
+    const t = out[m.loteId] || (out[m.loteId] = { entradas: 0, saidas: 0, ajustes: 0 });
+    if (m.tipo === 'entrada') t.entradas += m.qtd;
+    else if (m.tipo === 'saida') t.saidas += m.qtd;
+    else if (m.tipo === 'ajuste') t.ajustes += m.qtd;
+  }
+  return out;
 }
 
 // ── Dono e cor do botijão ────────────────────────────────────
@@ -229,24 +302,21 @@ export function consumoPorLote(registros = [], excluirRegistroId = null) {
   return out;
 }
 
-export function lotesComSaldo(lotesRows = [], registros = [], excluirRegistroId = null) {
+// Lotes com o saldo calculado. `saldoBruto` pode ficar negativo (IA usou
+// mais do que foi cadastrado); `disponivel` nunca fica, e é 0 no lote
+// excluído.
+export function lotesComSaldo(lotesRows = [], registros = [], excluirRegistroId = null, movimentosRows = []) {
   const usado = consumoPorLote(registros, excluirRegistroId);
+  const mov = movimentosPorLote(movimentosRows);
   return (lotesRows || []).map(loteDe).filter(l => l.id).map(l => {
     const usadas = usado[l.id] || 0;
-    return { ...l, usadas, disponivel: Math.max(0, l.quantidade - usadas) };
+    const m = mov[l.id] || { entradas: 0, saidas: 0, ajustes: 0 };
+    const saldoBruto = l.quantidade + m.entradas + m.ajustes - m.saidas - usadas;
+    return {
+      ...l, usadas, entradas: m.entradas, saidas: m.saidas, ajustes: m.ajustes, saldoBruto,
+      disponivel: l.removido ? 0 : Math.max(0, saldoBruto),
+    };
   });
-}
-
-export function usosDoLote(registros = [], loteId) {
-  const out = [];
-  for (const r of (registros || [])) {
-    if (!r || r.tipo !== 'inseminacao_artificial' || !Array.isArray(r.dados?.palhetasEstoque)) continue;
-    const q = r.dados.palhetasEstoque
-      .filter(u => u?.loteId === loteId)
-      .reduce((s, u) => s + Math.max(0, Math.floor(Number(u.qtd) || 0)), 0);
-    if (q > 0) out.push({ registroId: r.id, data: r.data, eguaId: r.eguaId, qtd: q });
-  }
-  return out.sort((a, b) => (b.data || '').localeCompare(a.data || ''));
 }
 
 const ordemAndar = (a) => (a === 'baixo' ? 1 : 0);
@@ -298,6 +368,97 @@ export function resumoPalhetasEstoque(palhetasEstoque = []) {
     .filter(u => Math.floor(Number(u?.qtd) || 0) > 0)
     .map(u => `${u.botijaoNome || 'Botijão'} · C${u.canister} ${u.andar === 'baixo' ? 'baixo' : 'cima'}${u.cor ? ` · ${u.cor}` : ''} (${u.qtd})`)
     .join(', ');
+}
+
+// ── Histórico de movimentações ───────────────────────────────
+export const hojeIso = () => new Date().toLocaleDateString('sv-SE');
+// Onde o lote está, guardado em cada movimentação (o nome do botijão segue
+// legível mesmo se ele for removido depois).
+export const localDoLote = (l, botijao) => ({
+  botijaoId: l.botijaoId, botijaoNome: botijao?.nome || '', canister: l.canister, andar: l.andar,
+});
+// No mesmo dia, o que aconteceu antes fica embaixo.
+const ORDEM_NO_DIA = { cadastro: 0, entrada: 1, transferencia: 2, ajuste: 3, ia: 4, saida: 5, exclusao: 6 };
+const cronologico = (a, b) => String(a.data || '').localeCompare(String(b.data || ''))
+  || String(a.criadoEm || '').localeCompare(String(b.criadoEm || ''));
+
+// Tudo o que aconteceu com as palhetas, do mais recente para o mais antigo:
+// cadastro e novas entradas, saídas por IA (lidas das próprias IAs) e por
+// outro motivo, correções de quantidade, trocas de lugar e exclusões.
+export function historicoBotijao({ lotesRows = [], movimentosRows = [], registros = [] } = {}) {
+  const lotes = {};
+  for (const l of (lotesRows || []).map(loteDe)) if (l.id) lotes[l.id] = l;
+  const movs = (movimentosRows || []).map(movimentoDe).filter(m => m.id && m.loteId);
+  const trocas = {};
+  for (const m of movs) if (m.tipo === 'transferencia') (trocas[m.loteId] = trocas[m.loteId] || []).push(m);
+  const itens = [];
+  for (const l of Object.values(lotes)) {
+    // Onde o lote entrou: o lugar antes da primeira troca.
+    const primeira = (trocas[l.id] || []).slice().sort(cronologico)[0];
+    const local = primeira?.de || { botijaoId: l.botijaoId, canister: l.canister, andar: l.andar };
+    if (l.quantidade > 0) {
+      itens.push({
+        id: `cad:${l.id}`, tipo: 'cadastro', loteId: l.id, data: l.dataEntrada, criadoEm: l.criadoEm,
+        qtd: l.quantidade, autor: l.autor, local, motivo: l.observacao,
+      });
+    }
+    if (l.removido) {
+      itens.push({ id: `exc:${l.id}`, tipo: 'exclusao', loteId: l.id, data: l.removidoEm, qtd: l.saldoAoExcluir, autor: l.removidoPor });
+    }
+  }
+  // Palhetas de uma IA somadas por lote, com a cópia do lote gravada nela.
+  const usosPorLote = (palhetasEstoque) => {
+    const porLote = new Map();
+    for (const u of (Array.isArray(palhetasEstoque) ? palhetasEstoque : [])) {
+      const q = Math.max(0, Math.floor(Number(u?.qtd) || 0));
+      if (!u?.loteId || q <= 0) continue;
+      const atual = porLote.get(u.loteId);
+      porLote.set(u.loteId, { qtd: (atual?.qtd || 0) + q, snapshot: atual?.snapshot || u });
+    }
+    return porLote;
+  };
+  const ias = (registros || []).filter(r => r && r.tipo === 'inseminacao_artificial');
+  const iasVivas = new Set(ias.map(r => r.id));
+  for (const m of movs) {
+    if (m.tipo !== 'ia_apagada') {
+      itens.push({ ...m, id: `mov:${m.id}`, movimentoId: m.id, local: m.tipo === 'transferencia' ? m.de : m.local });
+      continue;
+    }
+    // IA apagada: a linha dela fica, riscada (se a IA ainda existe, nada).
+    const ia = m.ia || {};
+    if (ia.registroId && iasVivas.has(ia.registroId)) continue;
+    for (const [loteId, { qtd, snapshot }] of usosPorLote(ia.palhetas)) {
+      itens.push({
+        id: `iax:${m.id}:${loteId}`, tipo: 'ia', loteId, data: ia.data || m.data, qtd, registroId: ia.registroId || null,
+        eguaId: ia.eguaId || null, localId: ia.localId || null, vetId: ia.vetId || null, autor: ia.autor || '',
+        snapshot, local: snapshot?.botijaoId ? snapshot : null,
+        cancelado: true, apagada: true, canceladoEm: m.data, canceladoPor: m.autor, criadoEm: m.criadoEm,
+      });
+    }
+  }
+  for (const r of ias) {
+    for (const [loteId, { qtd, snapshot }] of usosPorLote(r.dados?.palhetasEstoque)) {
+      itens.push({
+        id: `ia:${r.id}:${loteId}`, tipo: 'ia', loteId, data: r.data, qtd, registroId: r.id,
+        eguaId: r.eguaId || null, localId: r.localId || null, vetId: r.vetId || null, autor: r.autor || '',
+        snapshot, local: snapshot?.botijaoId ? snapshot : null,
+      });
+    }
+  }
+  return itens
+    .map(it => ({ ...it, lote: lotes[it.loteId] || null }))
+    .sort((a, b) => String(b.data || '').localeCompare(String(a.data || ''))
+      || (ORDEM_NO_DIA[b.tipo] - ORDEM_NO_DIA[a.tipo])
+      || String(b.criadoEm || '').localeCompare(String(a.criadoEm || '')));
+}
+
+// Quanto o item mexe no estoque: + entrada, − saída, 0 troca de lugar.
+// Saída cancelada não mexe.
+export function efeitoHistorico(it) {
+  if (it.cancelado) return 0;
+  if (it.tipo === 'cadastro' || it.tipo === 'entrada' || it.tipo === 'ajuste') return it.qtd;
+  if (it.tipo === 'ia' || it.tipo === 'saida' || it.tipo === 'exclusao') return -it.qtd;
+  return 0;
 }
 
 // Dados do estoque para o formulário de IA (Provider no ReproApp). Fora do
@@ -400,7 +561,7 @@ function Contador({ valor, onChange, min = 0, max = Infinity }) {
   const limitar = (n) => Math.max(min, Math.min(max, n));
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-      <button type="button" onClick={() => onChange(limitar(v - 1))} disabled={v <= min} style={btn(v <= min)}>
+      <button type="button" aria-label="Diminuir" onClick={() => onChange(limitar(v - 1))} disabled={v <= min} style={btn(v <= min)}>
         <Icon name="minus" size={14} />
       </button>
       <input type="number" inputMode="numeric" min={min} max={Number.isFinite(max) ? max : undefined}
@@ -410,7 +571,7 @@ function Contador({ valor, onChange, min = 0, max = Infinity }) {
           border: '1px solid var(--line)', background: 'var(--bg)', color: 'var(--ink)',
           fontSize: 15, fontWeight: 700, fontFamily: 'var(--sans)', outline: 'none',
         }} />
-      <button type="button" onClick={() => onChange(limitar(v + 1))} disabled={v >= max} style={btn(v >= max)}>
+      <button type="button" aria-label="Aumentar" onClick={() => onChange(limitar(v + 1))} disabled={v >= max} style={btn(v >= max)}>
         <Icon name="plus" size={14} />
       </button>
     </div>
@@ -477,8 +638,8 @@ const AVISOS_BOTIJAO = {
 
 export function ReproBotijao({
   botijoesRepro = [], palhetasRepro = [], registrosRepro = [], eguasLookup = [], propRepro = [],
-  vetsExternos = [], aviso = null,
-  currentUser = null, addBotijao, updateBotijao, addPalheta, updatePalheta, deletePalheta, onBack,
+  vetsExternos = [], locaisRepro = [], movimentosRepro = [], aviso = null,
+  currentUser = null, addBotijao, updateBotijao, addPalheta, updatePalheta, addMovimento, updateMovimento, onBack,
 }) {
   // Primeira abertura com a tabela vazia: cria os botijões do Alexandre, do
   // Kalvin e da Ana (a migração já cria; isto cobre banco sem eles).
@@ -502,11 +663,14 @@ export function ReproBotijao({
   const meusIds = useMemo(() => new Set(botijoesDoUsuario(botijoes, currentUser).map(b => b.id)), [botijoes, currentUser]);
   const ordemBotijao = useMemo(() => Object.fromEntries(botijoes.map((b, i) => [b.id, i])), [botijoes]);
   const botijaoPorId = useMemo(() => Object.fromEntries(botijoes.map(b => [b.id, b])), [botijoes]);
-  const lotes = useMemo(() => lotesComSaldo(palhetasRepro, registrosRepro), [palhetasRepro, registrosRepro]);
-  const lotesAtivos = useMemo(() => lotes.filter(l => l.botijaoId in botijaoPorId), [lotes, botijaoPorId]);
+  const lotes = useMemo(
+    () => lotesComSaldo(palhetasRepro, registrosRepro, null, movimentosRepro),
+    [palhetasRepro, registrosRepro, movimentosRepro],
+  );
+  const lotesAtivos = useMemo(() => lotes.filter(l => !l.removido && l.botijaoId in botijaoPorId), [lotes, botijaoPorId]);
   // Palhetas com saldo cujo botijão não existe mais: aparecem à parte para
   // não sumirem do estoque.
-  const lotesSemBotijao = useMemo(() => lotes.filter(l => l.disponivel > 0 && !(l.botijaoId in botijaoPorId)), [lotes, botijaoPorId]);
+  const lotesSemBotijao = useMemo(() => lotes.filter(l => !l.removido && l.disponivel > 0 && !(l.botijaoId in botijaoPorId)), [lotes, botijaoPorId]);
   const totalPorBotijao = useMemo(() => {
     const t = {};
     for (const l of lotesAtivos) t[l.botijaoId] = (t[l.botijaoId] || 0) + l.disponivel;
@@ -517,10 +681,29 @@ export function ReproBotijao({
   const nGaranhoes = agruparPorGaranhao([...lotesAtivos, ...lotesSemBotijao].filter(l => l.disponivel > 0)).length;
   const nEsgotadas = lotesAtivos.filter(l => l.disponivel <= 0).length;
 
-  const nomeEgua = useMemo(() => {
-    const m = Object.fromEntries((eguasLookup || []).map(e => [e.id, e.nome]));
-    return (id) => m[id] || 'égua';
-  }, [eguasLookup]);
+  // Nomes para o histórico: égua, local, vet e botijão (até removido).
+  const ctxHistorico = useMemo(() => {
+    const eguas = Object.fromEntries((eguasLookup || []).map(e => [e.id, e]));
+    const locais = Object.fromEntries((locaisRepro || []).map(l => [l.id, l.nome]));
+    const vets = Object.fromEntries((vetsExternos || []).map(v => [v.id, v.nome]));
+    const nomesBotijao = Object.fromEntries((botijoesRepro || []).map(botijaoDe).map(b => [b.id, b.nome]));
+    return {
+      botijaoPorId,
+      nomeBotijao: (id, reserva) => botijaoPorId[id]?.nome || nomesBotijao[id] || reserva || 'Botijão',
+      nomeEgua: (id) => eguas[id]?.nome || 'égua',
+      nomeLocal: (id, eguaId) => locais[id] || locais[eguas[eguaId]?.localId] || '',
+      nomeVet: (id) => vets[id] || '',
+    };
+  }, [eguasLookup, locaisRepro, vetsExternos, botijoesRepro, botijaoPorId]);
+  const historico = useMemo(
+    () => historicoBotijao({ lotesRows: palhetasRepro, movimentosRows: movimentosRepro, registros: registrosRepro }),
+    [palhetasRepro, movimentosRepro, registrosRepro],
+  );
+  const sugestoesMotivo = useMemo(() => {
+    const s = new Map();
+    for (const it of historico) if (it.tipo === 'saida' && it.motivo) s.set(normTxt(it.motivo), it.motivo);
+    return [...s.values()];
+  }, [historico]);
 
   const sugestoesGaranhao = useMemo(() => {
     const s = new Map();
@@ -553,6 +736,9 @@ export function ReproBotijao({
   const [mostrarEsgotadas, setMostrarEsgotadas] = useState(false);
   const [modalLote, setModalLote] = useState(null); // { loteId } | { base: { botijaoId, canister, andar } }
   const [modalBotijao, setModalBotijao] = useState(null); // { id } | { novo: true }
+  const [modalSaida, setModalSaida] = useState(null); // { loteId }
+  // Histórico de movimentações em tela própria; `loteId` filtra um lote.
+  const [telaHistorico, setTelaHistorico] = useState(null); // { loteId } | null
   const [destaque, setDestaque] = useState(null); // { loteId, botijaoId, canister, rolar }
   // Canisters abertos, por botijão ("btj_x:3"). Começam todos fechados.
   const [abertos, setAbertos] = useState(() => new Set());
@@ -597,38 +783,74 @@ export function ReproBotijao({
     mostrarLote(l.id, l.botijaoId, l.canister);
   };
 
+  const autoria = { autor: currentUser?.nome || '', vetId: currentUser?.id || null };
+  const novoMovimento = (loteId, dados) => addMovimento && addMovimento({ ...autoria, dados: { loteId, data: hojeIso(), ...dados } });
+
   // Devolve o lote gravado ({ id, botijaoId, canister }) para a tela ir até ele.
+  // Quantidade e lugar não se reescrevem: viram movimentações no histórico.
   const salvarLote = (loteAtual, form) => {
-    const { quantidadeDisponivel, ...resto } = form;
+    const { quantidadeDisponivel, quantidadeMudou, dataEntrada, ...resto } = form;
     const onde = { botijaoId: resto.botijaoId, canister: resto.canister };
     if (loteAtual) {
-      // O campo mostra o saldo; o lote guarda o total (saldo + já usado).
       const row = (palhetasRepro || []).find(r => r.id === loteAtual.id);
-      updatePalheta(loteAtual.id, {
-        dados: { ...(row?.dados || {}), ...resto, quantidade: loteAtual.usadas + quantidadeDisponivel },
-      });
+      const mudouLugar = loteAtual.botijaoId !== resto.botijaoId || loteAtual.canister !== resto.canister
+        || loteAtual.andar !== resto.andar;
+      updatePalheta(loteAtual.id, { dados: { ...(row?.dados || {}), ...resto } });
+      if (mudouLugar) {
+        novoMovimento(loteAtual.id, {
+          tipo: 'transferencia',
+          de: localDoLote(loteAtual, botijaoPorId[loteAtual.botijaoId]),
+          para: localDoLote(resto, botijaoPorId[resto.botijaoId]),
+        });
+      }
+      // Correção da contagem: a diferença para o saldo de agora.
+      const delta = quantidadeMudou ? quantidadeDisponivel - loteAtual.saldoBruto : 0;
+      if (delta !== 0) {
+        novoMovimento(loteAtual.id, {
+          tipo: 'ajuste', qtd: delta, motivo: 'Quantidade corrigida',
+          local: localDoLote(resto, botijaoPorId[resto.botijaoId]),
+        });
+      }
       return { id: loteAtual.id, ...onde };
     }
-    // Mesmo garanhão, cor e proprietário no mesmo lugar: soma no lote que já existe.
-    const igual = lotes.find(l => l.botijaoId === resto.botijaoId && l.canister === resto.canister
+    // Mesmo garanhão, cor e proprietário no mesmo lugar: entrada no lote que já existe.
+    const igual = lotes.find(l => !l.removido && l.botijaoId === resto.botijaoId && l.canister === resto.canister
       && l.andar === resto.andar && normTxt(l.garanhao) === normTxt(resto.garanhao)
       && normTxt(l.cor) === normTxt(resto.cor) && normTxt(l.proprietario) === normTxt(resto.proprietario));
     if (igual) {
-      const row = (palhetasRepro || []).find(r => r.id === igual.id);
-      updatePalheta(igual.id, {
-        dados: {
-          ...(row?.dados || {}),
-          quantidade: igual.usadas + igual.disponivel + quantidadeDisponivel,
-          observacao: resto.observacao || row?.dados?.observacao || '',
-        },
+      novoMovimento(igual.id, {
+        tipo: 'entrada', qtd: quantidadeDisponivel, data: dataEntrada || hojeIso(), motivo: resto.observacao || '',
+        local: localDoLote(igual, botijaoPorId[igual.botijaoId]),
       });
       return { id: igual.id, ...onde };
     }
     const novo = addPalheta({
-      autor: currentUser?.nome || '', vetId: currentUser?.id || null,
-      dados: { ...resto, quantidade: quantidadeDisponivel },
+      ...autoria,
+      dados: { ...resto, quantidade: quantidadeDisponivel, dataEntrada: dataEntrada || hojeIso() },
     });
     return novo?.id ? { id: novo.id, ...onde } : null;
+  };
+
+  // Excluir não apaga: o lote sai do botijão e continua no histórico.
+  const excluirLote = (lote) => {
+    const row = (palhetasRepro || []).find(r => r.id === lote.id);
+    updatePalheta(lote.id, {
+      dados: {
+        ...(row?.dados || {}), removido: true, removidoEm: hojeIso(),
+        removidoPor: currentUser?.nome || '', saldoAoExcluir: lote.disponivel,
+      },
+    });
+  };
+  const registrarSaida = (lote, { qtd, motivo, data }) => {
+    novoMovimento(lote.id, { tipo: 'saida', qtd, motivo, data, local: localDoLote(lote, botijaoPorId[lote.botijaoId]) });
+  };
+  // Saída lançada por engano: volta para o estoque, mas fica no histórico.
+  const cancelarSaida = (movimentoId) => {
+    const row = (movimentosRepro || []).find(r => r.id === movimentoId);
+    if (!row || !updateMovimento) return;
+    updateMovimento(movimentoId, {
+      dados: { ...(row.dados || {}), cancelado: true, canceladoEm: hojeIso(), canceladoPor: currentUser?.nome || '' },
+    });
   };
 
   // vetId: id do vet, '' = nenhum; ausente = não mexe no vínculo.
@@ -653,6 +875,7 @@ export function ReproBotijao({
   };
 
   const loteEmEdicao = modalLote?.loteId ? lotes.find(l => l.id === modalLote.loteId) : null;
+  const loteSaida = modalSaida?.loteId ? lotes.find(l => l.id === modalSaida.loteId && !l.removido) : null;
   const botijaoEmEdicao = modalBotijao?.id ? botijaoPorId[modalBotijao.id] : null;
   const lotesDoSel = botijaoSel ? lotesAtivos.filter(l => l.botijaoId === botijaoSel.id) : [];
   const canisters = botijaoSel ? Array.from({ length: botijaoSel.canisters }, (_, i) => i + 1) : [];
@@ -701,6 +924,25 @@ export function ReproBotijao({
           </div>
         </div>
       </div>
+    );
+  }
+
+  const abrirHistorico = (loteId = null) => {
+    setModalLote(null);
+    setTelaHistorico({ loteId });
+    try { window.scrollTo(0, 0); } catch {}
+  };
+  if (telaHistorico) {
+    return (
+      <TelaHistorico
+        itens={historico}
+        ctx={ctxHistorico}
+        botijoes={botijoes}
+        loteId={telaHistorico.loteId || null}
+        onLimparLote={() => setTelaHistorico({ loteId: null })}
+        onCancelarSaida={updateMovimento ? cancelarSaida : null}
+        onVoltar={() => setTelaHistorico(null)}
+      />
     );
   }
 
@@ -920,6 +1162,16 @@ export function ReproBotijao({
             {mostrarEsgotadas ? 'Esconder palhetas esgotadas' : `Mostrar palhetas esgotadas (${nEsgotadas})`}
           </button>
         )}
+
+        {/* Usado de vez em quando: fica discreto, no fim da tela. */}
+        {historico.length > 0 && (
+          <button onClick={() => abrirHistorico()} style={{
+            display: 'flex', alignItems: 'center', gap: 6, margin: '22px auto 0', background: 'none', border: 'none',
+            color: 'var(--ink-3)', fontSize: 12, cursor: 'pointer', fontFamily: 'var(--sans)',
+          }}>
+            <Icon name="clock" size={13} color="var(--ink-3)" /> Histórico de movimentações
+          </button>
+        )}
       </div>
 
       {modalLote && (
@@ -929,8 +1181,10 @@ export function ReproBotijao({
           botijoes={botijoes}
           sugestoesGaranhao={sugestoesGaranhao}
           sugestoesProprietario={sugestoesProprietario}
-          usos={loteEmEdicao ? usosDoLote(registrosRepro, loteEmEdicao.id) : []}
-          nomeEgua={nomeEgua}
+          historico={loteEmEdicao ? historico.filter(it => it.loteId === loteEmEdicao.id) : []}
+          ctx={ctxHistorico}
+          onRegistrarSaida={loteEmEdicao && addMovimento ? () => { setModalLote(null); setModalSaida({ loteId: loteEmEdicao.id }); } : null}
+          onVerHistorico={loteEmEdicao ? () => abrirHistorico(loteEmEdicao.id) : null}
           onSalvar={(form) => {
             const origem = loteEmEdicao || modalLote.base || {};
             const salvo = salvarLote(loteEmEdicao, form);
@@ -941,8 +1195,21 @@ export function ReproBotijao({
               mostrarLote(salvo.id, salvo.botijaoId, salvo.canister, mudou);
             }
           }}
-          onExcluir={loteEmEdicao ? () => { deletePalheta(loteEmEdicao.id); setModalLote(null); } : null}
+          onExcluir={loteEmEdicao ? () => { excluirLote(loteEmEdicao); setModalLote(null); } : null}
           onClose={() => setModalLote(null)}
+        />
+      )}
+      {modalSaida && loteSaida && (
+        <ModalSaida
+          lote={loteSaida}
+          botijao={botijaoPorId[loteSaida.botijaoId] || null}
+          sugestoes={sugestoesMotivo}
+          onSalvar={(form) => {
+            registrarSaida(loteSaida, form);
+            setModalSaida(null);
+            mostrarLote(loteSaida.id, loteSaida.botijaoId, loteSaida.canister, false);
+          }}
+          onClose={() => setModalSaida(null)}
         />
       )}
       {modalBotijao && (
@@ -962,14 +1229,321 @@ export function ReproBotijao({
   );
 }
 
+// ── Histórico: textos e linhas ───────────────────────────────
+const META_HISTORICO = {
+  cadastro: { icone: 'plus', cor: '#15803d', fundo: '#dcfce7' },
+  entrada: { icone: 'plus', cor: '#15803d', fundo: '#dcfce7' },
+  ia: { icone: 'syringe', cor: '#7c2d8c', fundo: '#f5e8ff' },
+  saida: { icone: 'truck', cor: '#b45309', fundo: '#fef3c7' },
+  ajuste: { icone: 'edit', cor: '#475569', fundo: '#e2e8f0' },
+  transferencia: { icone: 'botijao', cor: '#0369a1', fundo: '#e0f2fe' },
+  exclusao: { icone: 'trash', cor: '#b91c1c', fundo: '#fee2e2' },
+};
+
+const textoLocal = (loc, ctx) => (loc && loc.botijaoId !== undefined
+  ? `${ctx.nomeBotijao(loc.botijaoId, loc.botijaoNome)} · C${loc.canister} ${loc.andar === 'baixo' ? 'baixo' : 'cima'}`
+  : '');
+
+// Título e detalhe de uma linha do histórico.
+// IA: "IA · égua Prima Cru" / "Haras Santa Fé · Kalvin Souza · do botijão Kalvin · C3 baixo".
+export function descreverHistorico(it, ctx) {
+  const onde = textoLocal(it.local, ctx);
+  switch (it.tipo) {
+    case 'cadastro':
+      return { titulo: 'Entrada', detalhe: [onde && `Cadastro no botijão ${onde}`, it.motivo].filter(Boolean).join(' · ') };
+    case 'entrada':
+      return { titulo: 'Entrada de mais palhetas', detalhe: [onde && `Botijão ${onde}`, it.motivo].filter(Boolean).join(' · ') };
+    case 'ia': {
+      const vet = ctx.nomeVet(it.vetId) || it.autor;
+      return {
+        titulo: `IA · égua ${ctx.nomeEgua(it.eguaId)}`,
+        detalhe: [ctx.nomeLocal(it.localId, it.eguaId), vet, onde && `do botijão ${onde}`].filter(Boolean).join(' · '),
+      };
+    }
+    case 'saida':
+      return { titulo: `Saída: ${it.motivo || 'sem motivo'}`, detalhe: onde ? `Do botijão ${onde}` : '' };
+    case 'ajuste':
+      return { titulo: it.motivo || 'Quantidade corrigida', detalhe: onde ? `Botijão ${onde}` : '' };
+    case 'transferencia':
+      return { titulo: 'Mudou de lugar', detalhe: `${textoLocal(it.de, ctx) || '?'} → ${textoLocal(it.para, ctx) || '?'}` };
+    case 'exclusao':
+      return {
+        titulo: 'Excluída do botijão',
+        detalhe: it.qtd > 0 ? `${plural(it.qtd, 'palheta saiu', 'palhetas saíram')} do estoque` : 'Sem palhetas no estoque',
+      };
+    default:
+      return { titulo: 'Movimentação', detalhe: '' };
+  }
+}
+
+function ItemHistorico({ it, ctx, mostrarLote = false, onCancelarSaida = null }) {
+  const meta = META_HISTORICO[it.tipo] || META_HISTORICO.ajuste;
+  const { titulo, detalhe } = descreverHistorico(it, ctx);
+  const efeito = it.tipo === 'transferencia' ? 0 : (it.tipo === 'ajuste' ? it.qtd : efeitoHistorico({ ...it, cancelado: false }));
+  const qtdTxt = efeito > 0 ? `+${efeito}` : efeito < 0 ? `−${-efeito}` : '';
+  const garanhao = it.lote?.garanhao || it.snapshot?.garanhao || 'Sem nome';
+  const cor = it.lote ? it.lote.cor : (it.snapshot?.cor || '');
+  const proprietario = it.lote?.proprietario || it.snapshot?.proprietario || '';
+  const quem = it.tipo === 'ia' ? (it.autor && it.autor !== ctx.nomeVet(it.vetId) ? it.autor : '') : it.autor;
+  const cancelar = () => {
+    const msg = `Cancelar esta saída de ${plural(it.qtd, 'palheta', 'palhetas')}?\n\nElas voltam para o estoque. A saída continua no histórico, marcada como cancelada.`;
+    if (window.confirm(msg)) onCancelarSaida(it.movimentoId);
+  };
+  return (
+    <div style={{ display: 'flex', gap: 10, padding: '10px 0', borderTop: '1px solid var(--line)' }}>
+      <div style={{
+        width: 30, height: 30, borderRadius: 9, background: meta.fundo, flexShrink: 0,
+        display: 'grid', placeItems: 'center', opacity: it.cancelado ? 0.5 : 1,
+      }}>
+        <Icon name={meta.icone} size={15} color={meta.cor} />
+      </div>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+          <div style={{
+            fontSize: 13, fontWeight: 700, color: it.cancelado ? 'var(--ink-3)' : 'var(--ink)',
+            textDecoration: it.cancelado ? 'line-through' : 'none', minWidth: 0,
+          }}>{titulo}</div>
+          {qtdTxt && (
+            <div style={{
+              fontSize: 13, fontWeight: 700, flexShrink: 0,
+              color: it.cancelado ? 'var(--ink-3)' : (efeito > 0 ? '#15803d' : '#b45309'),
+              textDecoration: it.cancelado ? 'line-through' : 'none',
+            }}>{qtdTxt}</div>
+          )}
+        </div>
+        {mostrarLote && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 2, minWidth: 0 }}>
+            <PontoCor cor={cor} size={9} />
+            <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {garanhao}{proprietario ? ` · ${proprietario}` : ''}
+            </span>
+          </div>
+        )}
+        {detalhe && <div style={{ fontSize: 12, color: 'var(--ink-2)', marginTop: 2, lineHeight: 1.35 }}>{detalhe}</div>}
+        <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 3 }}>
+          {fmtData(it.data) || 'sem data'}{quem ? ` · por ${quem}` : ''}
+          {it.cancelado && ` · ${it.apagada ? 'IA apagada' : 'cancelada'}${it.canceladoPor ? ` por ${it.canceladoPor}` : ''}${it.canceladoEm ? ` em ${fmtData(it.canceladoEm)}` : ''}`}
+        </div>
+        {it.tipo === 'saida' && !it.cancelado && onCancelarSaida && (
+          <button type="button" onClick={cancelar} style={{
+            marginTop: 4, padding: 0, background: 'none', border: 'none', cursor: 'pointer',
+            color: 'var(--ink-3)', fontSize: 11, textDecoration: 'underline', fontFamily: 'var(--sans)',
+          }}>Cancelar saída</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Tela: histórico de movimentações ─────────────────────────
+const FILTROS_HISTORICO = [
+  { id: 'tudo', label: 'Tudo' },
+  { id: 'entradas', label: 'Entradas' },
+  { id: 'saidas', label: 'Saídas' },
+];
+const mesExtenso = (iso) => {
+  const [y, m] = String(iso || '').split('-').map(Number);
+  if (!y || !m) return 'Sem data';
+  const t = new Date(y, m - 1, 1).toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
+function TelaHistorico({ itens = [], ctx, botijoes = [], loteId = null, onLimparLote, onCancelarSaida, onVoltar }) {
+  const [busca, setBusca] = useState('');
+  const [filtro, setFiltro] = useState('tudo');
+  const [botijaoId, setBotijaoId] = useState('');
+  const [limite, setLimite] = useState(60);
+  useEffect(() => { setLimite(60); }, [busca, filtro, botijaoId, loteId]);
+
+  const loteFiltro = loteId ? (itens.find(it => it.loteId === loteId)?.lote || null) : null;
+  const termo = normTxt(busca);
+  const filtrados = useMemo(() => itens.filter(it => {
+    if (loteId && it.loteId !== loteId) return false;
+    const efeito = efeitoHistorico({ ...it, cancelado: false });
+    if (filtro === 'entradas' && !(efeito > 0)) return false;
+    if (filtro === 'saidas' && !(efeito < 0)) return false;
+    if (botijaoId) {
+      const ids = [it.local?.botijaoId, it.de?.botijaoId, it.para?.botijaoId, it.lote?.botijaoId];
+      if (!ids.includes(botijaoId)) return false;
+    }
+    if (!termo) return true;
+    const { titulo, detalhe } = descreverHistorico(it, ctx);
+    const texto = [
+      titulo, detalhe, it.autor, it.lote?.garanhao, it.lote?.proprietario, it.lote?.cor,
+      it.snapshot?.garanhao, it.snapshot?.proprietario,
+    ].filter(Boolean).join(' ');
+    return normTxt(texto).includes(termo);
+  }), [itens, loteId, filtro, botijaoId, termo, ctx]);
+  const visiveis = filtrados.slice(0, limite);
+
+  const btnVoltar = {
+    background: 'none', border: 'none', color: 'var(--ink-3)', cursor: 'pointer',
+    padding: '4px 6px 4px 0', fontSize: 12, display: 'flex', alignItems: 'center', gap: 4, fontFamily: 'var(--sans)',
+  };
+  let mesAnterior = null;
+  return (
+    <div style={{ paddingBottom: 100 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '14px 20px 4px' }}>
+        <button onClick={onVoltar} style={btnVoltar}><Icon name="arrow-left" size={14} /> Botijão</button>
+        <div style={{ fontFamily: 'var(--serif)', fontSize: 20, color: 'var(--ink)' }}>Histórico</div>
+      </div>
+      <div style={{ padding: '0 20px' }}>
+        <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 12 }}>
+          Entradas e saídas de palhetas, das mais recentes para as mais antigas.
+        </div>
+        {loteFiltro && (
+          <div style={{
+            display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', marginBottom: 10,
+            borderRadius: 10, background: 'var(--soft)', border: '1px solid var(--line)',
+          }}>
+            <PontoCor cor={loteFiltro.cor} size={10} />
+            <span style={{ flex: 1, minWidth: 0, fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>
+              Só {loteFiltro.garanhao || 'este lote'}{loteFiltro.cor ? ` · ${loteFiltro.cor}` : ''}
+              {' '}({textoLocal({ botijaoId: loteFiltro.botijaoId, canister: loteFiltro.canister, andar: loteFiltro.andar }, ctx)})
+            </span>
+            <button type="button" onClick={onLimparLote} aria-label="Ver todos os lotes" style={{
+              background: 'none', border: 'none', padding: 2, cursor: 'pointer', display: 'grid', placeItems: 'center',
+            }}><Icon name="x" size={14} color="var(--ink-3)" /></button>
+          </div>
+        )}
+        <CaixaBusca value={busca} onChange={setBusca} placeholder="Buscar garanhão, égua, motivo, veterinário…" />
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', margin: '10px 0 4px' }}>
+          {FILTROS_HISTORICO.map(f => (
+            <button key={f.id} type="button" onClick={() => setFiltro(f.id)} style={chip(filtro === f.id)}>{f.label}</button>
+          ))}
+        </div>
+        {!loteId && botijoes.length > 1 && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 4 }}>
+            <button type="button" onClick={() => setBotijaoId('')} style={chip(!botijaoId)}>Todos os botijões</button>
+            {botijoes.map(b => (
+              <button key={b.id} type="button" onClick={() => setBotijaoId(botijaoId === b.id ? '' : b.id)}
+                style={chipTons(botijaoId === b.id, b.tons || tonsBotijao(COR_SEM_VET))}>
+                <Bolinha cor={(b.tons || tonsBotijao(COR_SEM_VET)).cor} /> {b.nome}
+              </button>
+            ))}
+          </div>
+        )}
+        <div style={{ fontSize: 11, color: 'var(--ink-3)', margin: '8px 0 2px' }}>
+          {filtrados.length === 0 ? 'Nenhuma movimentação encontrada.' : plural(filtrados.length, 'movimentação', 'movimentações')}
+        </div>
+        {visiveis.map(it => {
+          const mes = String(it.data || '').slice(0, 7);
+          const cabecalhoMes = mes !== mesAnterior;
+          mesAnterior = mes;
+          return (
+            <React.Fragment key={it.id}>
+              {cabecalhoMes && (
+                <div style={{
+                  fontSize: 11, fontWeight: 700, letterSpacing: '0.07em', textTransform: 'uppercase',
+                  color: 'var(--ink-3)', padding: '14px 0 4px',
+                }}>{mesExtenso(mes)}</div>
+              )}
+              <ItemHistorico it={it} ctx={ctx} mostrarLote={!loteId} onCancelarSaida={onCancelarSaida} />
+            </React.Fragment>
+          );
+        })}
+        {filtrados.length > visiveis.length && (
+          <button type="button" onClick={() => setLimite(n => n + 60)} style={{ ...sx.btnSec, width: '100%', marginTop: 12 }}>
+            Mostrar mais ({filtrados.length - visiveis.length})
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ── Modal: registrar saída (sem ser IA) ──────────────────────
+// Sugestões que completam com um toque; as terminadas em espaço pedem o resto
+// ("Enviado para o veterinário " + Fernando).
+const MOTIVOS_SAIDA = [
+  'Enviado para o botijão da fazenda',
+  'Enviado para o veterinário ',
+  'Devolvido ao proprietário',
+  'Descarte',
+];
+
+function ModalSaida({ lote, botijao, sugestoes = [], onSalvar, onClose }) {
+  const [qtd, setQtd] = useState(1);
+  const [motivo, setMotivo] = useState('');
+  const [data, setData] = useState(hojeIso());
+  const [erro, setErro] = useState('');
+  const refMotivo = useRef(null);
+
+  const escolherMotivo = (m) => {
+    setMotivo(m);
+    setErro('');
+    if (m.endsWith(' ') && refMotivo.current) refMotivo.current.focus();
+  };
+  const salvar = () => {
+    const q = Math.floor(Number(qtd) || 0);
+    if (q < 1) { setErro('Informe quantas palhetas saíram.'); return; }
+    if (q > lote.disponivel) { setErro(`Só há ${plural(lote.disponivel, 'palheta', 'palhetas')} neste lote.`); return; }
+    if (!motivo.trim()) { setErro('Escreva o motivo da saída.'); return; }
+    if (!data) { setErro('Informe a data da saída.'); return; }
+    onSalvar({ qtd: q, motivo: motivo.trim(), data });
+  };
+
+  return (
+    <Janela onClose={onClose}>
+      <div style={sx.titulo}>Registrar saída</div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, color: 'var(--ink-3)', marginBottom: 14 }}>
+        <PontoCor cor={lote.cor} size={10} />
+        <span>
+          <b style={{ color: 'var(--ink-2)' }}>{lote.garanhao || 'Sem nome'}</b>
+          {' · '}{botijao ? `Botijão ${botijao.nome}` : 'Sem botijão'} › C{lote.canister} › {lote.andar === 'baixo' ? 'baixo' : 'cima'}
+        </span>
+      </div>
+      <Campo label="Quantidade">
+        <Contador valor={qtd} onChange={(v) => { setQtd(v); setErro(''); }} min={1} max={lote.disponivel} />
+        <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 6 }}>
+          {plural(lote.disponivel, 'palheta disponível', 'palhetas disponíveis')} neste lote.
+        </div>
+      </Campo>
+      <Campo label="Motivo *">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {MOTIVOS_SAIDA.map(m => (
+            <button key={m} type="button" onClick={() => escolherMotivo(m)}
+              style={chip(normTxt(motivo) === normTxt(m) || (m.endsWith(' ') && normTxt(motivo).startsWith(normTxt(m))))}>
+              {m.trim()}{m.endsWith(' ') ? '…' : ''}
+            </button>
+          ))}
+        </div>
+        <input ref={refMotivo} value={motivo} onChange={e => { setMotivo(e.target.value); setErro(''); }}
+          list="btj-sug-motivo" placeholder="Ex.: enviado para o veterinário Fernando"
+          style={{ ...sx.input, marginTop: 8 }} />
+        <datalist id="btj-sug-motivo">
+          {sugestoes.map(m => <option key={m} value={m} />)}
+        </datalist>
+      </Campo>
+      <Campo label="Data da saída">
+        <input type="date" value={data} max={hojeIso()} onChange={e => { setData(e.target.value); setErro(''); }} style={sx.input} />
+      </Campo>
+      <div style={{ fontSize: 11, color: 'var(--ink-3)', marginBottom: 12 }}>
+        Fica guardado no histórico de movimentações. Inseminação não precisa: a IA já tira as palhetas do botijão.
+      </div>
+      {erro && <div style={sx.erro}>{erro}</div>}
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+        <button type="button" onClick={onClose} style={sx.btnSec}>Cancelar</button>
+        <button type="button" onClick={salvar} style={sx.btnPrim}>Registrar saída</button>
+      </div>
+    </Janela>
+  );
+}
+
 // ── Modal: cadastrar / editar palhetas ───────────────────────
-function ModalLote({ lote, base, botijoes, sugestoesGaranhao, sugestoesProprietario, usos = [], nomeEgua, onSalvar, onExcluir, onClose }) {
+function ModalLote({
+  lote, base, botijoes, sugestoesGaranhao, sugestoesProprietario, historico = [], ctx,
+  onRegistrarSaida, onVerHistorico, onSalvar, onExcluir, onClose,
+}) {
   const ini = lote || base || {};
   const [garanhao, setGaranhao] = useState(lote?.garanhao || '');
   const [cor, setCor] = useState(lote?.cor || '');
   const [corOutra, setCorOutra] = useState(() => !!lote?.cor && corPalhetaHex(lote.cor) === undefined);
   const [proprietario, setProprietario] = useState(lote?.proprietario || '');
-  const [quantidade, setQuantidade] = useState(lote ? lote.disponivel : 1);
+  // Editando, o campo mostra o saldo de quando abriu; só vira correção se mudar.
+  const [qtdInicial] = useState(lote ? lote.disponivel : 1);
+  const [quantidade, setQuantidade] = useState(qtdInicial);
+  const [dataEntrada, setDataEntrada] = useState(hojeIso());
   const [botijaoId, setBotijaoId] = useState(ini.botijaoId || botijoes[0]?.id || '');
   const [canister, setCanister] = useState(ini.canister || 1);
   const [andar, setAndar] = useState(ini.andar === 'baixo' ? 'baixo' : 'cima');
@@ -985,22 +1559,52 @@ function ModalLote({ lote, base, botijoes, sugestoesGaranhao, sugestoesProprieta
     if (!botijao) { setErro('Escolha o botijão.'); return; }
     const q = Math.max(0, Math.floor(Number(quantidade) || 0));
     if (!lote && q <= 0) { setErro('Informe quantas palhetas.'); return; }
+    if (!lote && !dataEntrada) { setErro('Informe a data de entrada.'); return; }
     onSalvar({
       botijaoId, canister: Number(canister) || 1, andar,
       garanhao: garanhao.trim(), cor: cor.trim(), proprietario: proprietario.trim(),
-      observacao: observacao.trim(), quantidadeDisponivel: q,
+      observacao: observacao.trim(), quantidadeDisponivel: q, quantidadeMudou: q !== qtdInicial,
+      ...(lote ? {} : { dataEntrada }),
     });
   };
   const excluir = () => {
-    if (window.confirm('Excluir estas palhetas do botijão?\n\nAs inseminações já registradas com elas continuam com o nome do garanhão.')) onExcluir();
+    const msg = 'Excluir estas palhetas do botijão?\n\n'
+      + 'Use para cadastro feito por engano. Se as palhetas foram para outro lugar (fazenda, outro veterinário…), use “Registrar saída”.\n\n'
+      + 'O cadastro continua no histórico de movimentações.';
+    if (window.confirm(msg)) onExcluir();
   };
 
   return (
     <Janela onClose={onClose}>
-      <div style={sx.titulo}>{lote ? 'Editar palhetas' : 'Cadastrar palhetas'}</div>
+      <div style={sx.titulo}>{lote ? 'Palhetas' : 'Cadastrar palhetas'}</div>
       <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 14 }}>
         {botijao ? `Botijão ${botijao.nome}` : 'Escolha o botijão'} › Canister {canister} › {nomeAndar(andar)}
       </div>
+
+      {lote && (
+        <div style={{
+          display: 'flex', alignItems: 'center', gap: 10, padding: '10px 12px', marginBottom: 14,
+          borderRadius: 12, background: 'var(--card)', border: '1px solid var(--line)',
+        }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <div style={{ fontSize: 20, fontWeight: 700, color: 'var(--ink)', lineHeight: 1.1 }}>{lote.disponivel}</div>
+            <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>
+              {lote.disponivel === 1 ? 'palheta disponível' : 'palhetas disponíveis'}
+            </div>
+          </div>
+          {onRegistrarSaida && (
+            <button type="button" onClick={onRegistrarSaida} disabled={lote.disponivel <= 0} style={{
+              display: 'flex', alignItems: 'center', gap: 6, padding: '9px 12px', borderRadius: 10,
+              border: `1.5px solid ${lote.disponivel > 0 ? '#f59e0b' : 'var(--line)'}`,
+              background: lote.disponivel > 0 ? '#fffbeb' : 'var(--soft)',
+              color: lote.disponivel > 0 ? '#92400e' : 'var(--ink-3)',
+              fontSize: 13, fontWeight: 700, cursor: lote.disponivel > 0 ? 'pointer' : 'default', fontFamily: 'var(--sans)',
+            }}>
+              <Icon name="truck" size={15} color={lote.disponivel > 0 ? '#b45309' : 'var(--ink-3)'} /> Registrar saída
+            </button>
+          )}
+        </div>
+      )}
 
       <Campo label="Garanhão *">
         <input value={garanhao} onChange={e => { setGaranhao(e.target.value); setErro(''); }}
@@ -1009,7 +1613,6 @@ function ModalLote({ lote, base, botijoes, sugestoesGaranhao, sugestoesProprieta
           {sugestoesGaranhao.map(s => <option key={s} value={s} />)}
         </datalist>
       </Campo>
-
       <Campo label="Cor da palheta">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
           {CORES_PALHETA.map(c => {
@@ -1038,14 +1641,19 @@ function ModalLote({ lote, base, botijoes, sugestoesGaranhao, sugestoesProprieta
         </datalist>
       </Campo>
 
-      <Campo label={lote ? 'Quantidade no botijão' : 'Quantidade *'}>
+      <Campo label={lote ? 'Corrigir quantidade' : 'Quantidade *'}>
         <Contador valor={quantidade} onChange={(v) => { setQuantidade(v); setErro(''); }} min={0} max={9999} />
-        {lote && lote.usadas > 0 && (
+        {lote && (
           <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 6 }}>
-            {plural(lote.usadas, 'palheta já saiu', 'palhetas já saíram')} em inseminações.
+            Só para acertar a contagem (fica no histórico como correção). Palheta que saiu do botijão: use “Registrar saída”.
           </div>
         )}
       </Campo>
+      {!lote && (
+        <Campo label="Data de entrada">
+          <input type="date" value={dataEntrada} max={hojeIso()} onChange={e => { setDataEntrada(e.target.value); setErro(''); }} style={sx.input} />
+        </Campo>
+      )}
 
       <Campo label="Local">
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
@@ -1074,15 +1682,23 @@ function ModalLote({ lote, base, botijoes, sugestoesGaranhao, sugestoesProprieta
 
       {lote && (
         <div style={{ marginBottom: 14 }}>
-          <div style={sx.label}>Saídas em inseminações</div>
-          {usos.length === 0 ? (
-            <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Nenhuma ainda.</div>
-          ) : usos.slice(0, 15).map(u => (
-            <div key={u.registroId} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, fontSize: 12, padding: '5px 0', borderBottom: '1px solid var(--line)' }}>
-              <span style={{ color: 'var(--ink-2)' }}>{fmtData(u.data)} · {nomeEgua(u.eguaId)}</span>
-              <span style={{ fontWeight: 700, color: 'var(--ink)' }}>−{u.qtd}</span>
-            </div>
-          ))}
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 8 }}>
+            <div style={sx.label}>Histórico</div>
+            {onVerHistorico && historico.length > 0 && (
+              <button type="button" onClick={onVerHistorico} style={{
+                background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--ink-3)',
+                fontSize: 11, textDecoration: 'underline', fontFamily: 'var(--sans)',
+              }}>Ver completo</button>
+            )}
+          </div>
+          {historico.length === 0 ? (
+            <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Nenhuma movimentação ainda.</div>
+          ) : historico.slice(0, 4).map(it => <ItemHistorico key={it.id} it={it} ctx={ctx} />)}
+          {historico.length > 4 && onVerHistorico && (
+            <button type="button" onClick={onVerHistorico} style={{ ...sx.btnSec, width: '100%', padding: '8px 12px', fontSize: 12, marginTop: 6 }}>
+              Ver as {historico.length} movimentações
+            </button>
+          )}
         </div>
       )}
 
@@ -1176,10 +1792,10 @@ export function CampoGaranhaoIA({ registroId = null, garanhao = '', palhetasEsto
   const botijaoPorId = useMemo(() => Object.fromEntries(botijoes.map(b => [b.id, b])), [botijoes]);
   const ordem = useMemo(() => Object.fromEntries(botijoes.map((b, i) => [b.id, i])), [botijoes]);
   const lotes = useMemo(
-    () => (estoque ? lotesComSaldo(estoque.lotesRows, estoque.registros, registroId) : []),
+    () => (estoque ? lotesComSaldo(estoque.lotesRows, estoque.registros, registroId, estoque.movimentosRows) : []),
     [estoque, registroId],
   );
-  const lotesAtivos = useMemo(() => lotes.filter(l => l.botijaoId in botijaoPorId), [lotes, botijaoPorId]);
+  const lotesAtivos = useMemo(() => lotes.filter(l => !l.removido && l.botijaoId in botijaoPorId), [lotes, botijaoPorId]);
   const lotePorId = useMemo(() => Object.fromEntries(lotesAtivos.map(l => [l.id, l])), [lotesAtivos]);
   const garanhoes = useMemo(() => agruparPorGaranhao(lotesAtivos.filter(l => l.disponivel > 0)), [lotesAtivos]);
 

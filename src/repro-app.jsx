@@ -8802,8 +8802,9 @@ function preFillDoEvento(ev, { deleteAgendamentoRepro = null, localPadraoId = nu
 export function ReproApp({
   currentUser, vetsExternos, locaisRepro, proprietarios, cavalos, registrosReproducao = [],
   agendamentosRepro = [], addAgendamentoRepro, updateAgendamentoRepro, deleteAgendamentoRepro,
-  botijoesRepro = [], palhetasRepro = [], botijaoReproAviso = null, addBotijaoRepro, updateBotijaoRepro,
-  addPalhetaRepro, updatePalhetaRepro, deletePalhetaRepro,
+  botijoesRepro = [], palhetasRepro = [], movimentosBotijaoRepro = [], botijaoReproAviso = null,
+  addBotijaoRepro, updateBotijaoRepro, addPalhetaRepro, updatePalhetaRepro,
+  addMovimentoBotijaoRepro, updateMovimentoBotijaoRepro,
   centraisRepro = [],
   orcamentosRepro = [], addOrcamentoRepro, updateOrcamentoRepro, deleteOrcamentoRepro,
   genealogicosRepro = [], addGenealogicoRepro, updateGenealogicoRepro, deleteGenealogicoRepro,
@@ -8923,15 +8924,16 @@ export function ReproApp({
   const estoqueSemen = useMemo(() => ({
     botijoes: botijoesDoUsuarioPrimeiro(botijoesAtivos(botijoesRepro, vetsExternos), currentUser),
     lotesRows: palhetasRepro,
+    movimentosRows: movimentosBotijaoRepro,
     registros: registrosReproTodos,
     currentUser,
-  }), [botijoesRepro, vetsExternos, palhetasRepro, registrosReproTodos, currentUser]);
+  }), [botijoesRepro, vetsExternos, palhetasRepro, movimentosBotijaoRepro, registrosReproTodos, currentUser]);
   const palhetasNoBotijao = useMemo(() => {
     const ativos = new Set(estoqueSemen.botijoes.map(b => b.id));
-    return lotesComSaldo(palhetasRepro, registrosReproTodos)
+    return lotesComSaldo(palhetasRepro, registrosReproTodos, null, movimentosBotijaoRepro)
       .filter(l => ativos.has(l.botijaoId))
       .reduce((s, l) => s + l.disponivel, 0);
-  }, [estoqueSemen, palhetasRepro, registrosReproTodos]);
+  }, [estoqueSemen, palhetasRepro, movimentosBotijaoRepro, registrosReproTodos]);
   // Datasets filtrados pelo local selecionado (se houver)
   const propRepro = useMemo(() => {
     if (!localFiltroId) return propReproTodos;
@@ -9131,13 +9133,16 @@ export function ReproApp({
       eguasLookup={eguasReproTodas}
       propRepro={propReproTodos}
       vetsExternos={vetsExternos}
+      locaisRepro={locaisRepro}
+      movimentosRepro={movimentosBotijaoRepro}
       aviso={botijaoReproAviso}
       currentUser={currentUser}
       addBotijao={addBotijaoRepro}
       updateBotijao={updateBotijaoRepro}
       addPalheta={addPalhetaRepro}
       updatePalheta={updatePalhetaRepro}
-      deletePalheta={deletePalhetaRepro}
+      addMovimento={addMovimentoBotijaoRepro}
+      updateMovimento={updateMovimentoBotijaoRepro}
       onBack={() => setScreen('repro-vet')}
     />;
   } else if (screen === 'repro-vet-genealogico') {

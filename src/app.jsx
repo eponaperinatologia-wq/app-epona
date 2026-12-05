@@ -13,7 +13,7 @@ import {
 } from './screens';
 import { isProprietarioProprio } from './utils/empresa';
 import { cobrancasPendentes } from './utils/cobrancasRepro';
-import { TIPO_BOTIJAO, TIPO_PALHETA_BOTIJAO, fromDbBotijaoRepro, toDbBotijaoRepro } from './botijao-repro';
+import { TIPO_BOTIJAO, TIPO_PALHETA_BOTIJAO, TIPO_MOVIMENTO_BOTIJAO, fromDbBotijaoRepro, toDbBotijaoRepro, dadosIaApagada } from './botijao-repro';
 // Cobranças de reprodução/parto que nunca foram lançadas: recupera a partir
 // desta data (faturas de setembro/2026 em diante).
 const COBRANCAS_PENDENTES_DESDE = '2026-09-01';
@@ -161,10 +161,12 @@ function AppEpona() {
   // tabela (tipo 'visita_agendada'), mas em estado separado pra nunca
   // entrarem em cobranças, estatísticas ou histórico de procedimentos.
   const [agendamentosRepro, setAgendamentosRepro] = useState([]);
-  // Botijão de sêmen do Repro Team: botijões e lotes de palhetas moram na
-  // tabela botijao_repro (reproducao_registros exige égua em todo registro).
+  // Botijão de sêmen do Repro Team: botijões, lotes de palhetas e o
+  // histórico de movimentações moram na tabela botijao_repro
+  // (reproducao_registros exige égua em todo registro).
   const [botijoesRepro, setBotijoesRepro] = useState([]);
   const [palhetasRepro, setPalhetasRepro] = useState([]);
+  const [movimentosBotijaoRepro, setMovimentosBotijaoRepro] = useState([]);
   // null = tabela do botijão pronta; 'sem_tabela' = falta a migração;
   // outro texto = erro ao carregar. Enquanto não está pronta, a tela avisa
   // e nada é gravado.
@@ -404,6 +406,7 @@ const loadAllData = async (user = currentUser) => {
     setAgendamentosRepro((reprosData || []).filter(r => r.tipo === TIPO_VISITA_AGENDADA));
     setBotijoesRepro(botijaoReproData.rows.filter(r => r.tipo === TIPO_BOTIJAO));
     setPalhetasRepro(botijaoReproData.rows.filter(r => r.tipo === TIPO_PALHETA_BOTIJAO));
+    setMovimentosBotijaoRepro(botijaoReproData.rows.filter(r => r.tipo === TIPO_MOVIMENTO_BOTIJAO));
     setBotijaoReproAviso(botijaoReproData.aviso);
     setCustosFixos(custosFixosData || []);
     setEmergencias(emergenciasData || []);
@@ -711,12 +714,14 @@ const loadAllData = async (user = currentUser) => {
         if ((et === 'INSERT' || et === 'UPDATE') && n?.id) {
           const row = fromDbBotijaoRepro(n);
           const setLista = row.tipo === TIPO_BOTIJAO ? setBotijoesRepro
-            : row.tipo === TIPO_PALHETA_BOTIJAO ? setPalhetasRepro : null;
+            : row.tipo === TIPO_PALHETA_BOTIJAO ? setPalhetasRepro
+              : row.tipo === TIPO_MOVIMENTO_BOTIJAO ? setMovimentosBotijaoRepro : null;
           if (setLista) setLista(prev => (prev.some(x => x.id === row.id) ? prev.map(x => (x.id === row.id ? row : x)) : [...prev, row]));
         }
         if (et === 'DELETE' && o?.id) {
           setBotijoesRepro(prev => prev.filter(x => x.id !== o.id));
           setPalhetasRepro(prev => prev.filter(x => x.id !== o.id));
+          setMovimentosBotijaoRepro(prev => prev.filter(x => x.id !== o.id));
         }
       })
       .subscribe();
@@ -1360,8 +1365,15 @@ const loadAllData = async (user = currentUser) => {
     criarGenealogicoAutoSeNecessario(novo, antes);
   };
   const deleteRegistroReproducao = (id) => {
+    const reg = registrosReproducao.find(r => r.id === id);
     setRegistrosReproducao(prev => prev.filter(r => r.id !== id));
     dbDelete('reproducao_registros', id);
+    // IA que tirou palhetas do botijão: as palhetas voltam para o estoque e o
+    // histórico do botijão guarda que a IA foi apagada.
+    const iaApagada = currentUser?.role === 'repro' && botijaoReproAviso === null ? dadosIaApagada(reg) : null;
+    if (iaApagada) {
+      addMovimentoBotijaoRepro({ autor: currentUser?.nome || '', vetId: currentUser?.id || null, dados: iaApagada });
+    }
   };
 
   // ── Visitas agendadas (Repro Team) ─────────────────────────
@@ -1405,7 +1417,7 @@ const loadAllData = async (user = currentUser) => {
   const novaLinhaBotijaoRepro = (tipo, x, prefixo) => ({
     id: x.id || prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
     tipo, dados: x.dados || {}, autor: x.autor || '', vetId: x.vetId || null,
-    data: new Date().toLocaleDateString('sv-SE'), workspaceId: 'repro',
+    data: new Date().toLocaleDateString('sv-SE'), criadoEm: new Date().toISOString(), workspaceId: 'repro',
   });
   const addBotijaoRepro = (b) => {
     const novo = novaLinhaBotijaoRepro(TIPO_BOTIJAO, b, 'btj_');
@@ -1429,9 +1441,17 @@ const loadAllData = async (user = currentUser) => {
     setPalhetasRepro(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
     if ('dados' in patch) dbUpdate('botijao_repro', id, { dados: patch.dados || {} });
   };
-  const deletePalhetaRepro = (id) => {
-    setPalhetasRepro(prev => prev.filter(x => x.id !== id));
-    dbDelete('botijao_repro', id);
+  // Movimentações (entrada, saída por outro motivo, correção, troca de
+  // lugar): só se acrescentam; cancelar uma saída é marcar, não apagar.
+  const addMovimentoBotijaoRepro = (m) => {
+    const novo = novaLinhaBotijaoRepro(TIPO_MOVIMENTO_BOTIJAO, m, 'mov_');
+    setMovimentosBotijaoRepro(prev => [...prev, novo]);
+    dbInsert('botijao_repro', toDbBotijaoRepro(novo));
+    return novo;
+  };
+  const updateMovimentoBotijaoRepro = (id, patch) => {
+    setMovimentosBotijaoRepro(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
+    if ('dados' in patch) dbUpdate('botijao_repro', id, { dados: patch.dados || {} });
   };
 
   // ── Avisos Repro (mural persistente) ──────────────────────
@@ -2760,12 +2780,14 @@ const loadAllData = async (user = currentUser) => {
       deleteAgendamentoRepro={deleteAgendamentoRepro}
       botijoesRepro={botijoesRepro}
       palhetasRepro={palhetasRepro}
+      movimentosBotijaoRepro={movimentosBotijaoRepro}
       botijaoReproAviso={botijaoReproAviso}
       addBotijaoRepro={addBotijaoRepro}
       updateBotijaoRepro={updateBotijaoRepro}
       addPalhetaRepro={addPalhetaRepro}
       updatePalhetaRepro={updatePalhetaRepro}
-      deletePalhetaRepro={deletePalhetaRepro}
+      addMovimentoBotijaoRepro={addMovimentoBotijaoRepro}
+      updateMovimentoBotijaoRepro={updateMovimentoBotijaoRepro}
       insumos={insumos}
       servicos={servicos}
       addLocalRepro={addLocalRepro}
