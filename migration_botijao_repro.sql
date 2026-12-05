@@ -2,11 +2,18 @@
 -- App Epona — Botijão de sêmen (Repro Team)
 --
 -- Botijões e lotes de palhetas da área Veterinária → Botijão.
---   tipo = 'botijao'          dados: { nome, canisters, ordem, vetId, removido }
---   tipo = 'botijao_palheta'  dados: { botijaoId, canister, andar, garanhao,
---                                      cor, proprietario, quantidade, observacao }
--- O saldo das palhetas é calculado no app: quantidade cadastrada menos o
--- que as inseminações registraram (reproducao_registros.dados.palhetasEstoque).
+--   tipo = 'botijao'           dados: { nome, canisters, ordem, vetId, removido }
+--   tipo = 'botijao_palheta'   dados: { botijaoId, canister, andar, garanhao,
+--                                       cor, proprietario, quantidade, dataEntrada,
+--                                       observacao, removido }
+--   tipo = 'botijao_movimento' dados: { loteId, tipo (entrada | saida | ajuste |
+--                                       transferencia), qtd, motivo, data, local,
+--                                       de, para, cancelado }
+-- O saldo das palhetas é calculado no app: quantidade cadastrada, mais
+-- entradas e correções, menos saídas e o que as inseminações registraram
+-- (reproducao_registros.dados.palhetasEstoque). As movimentações só se
+-- acrescentam: cancelar uma saída marca a linha, não apaga, e o histórico
+-- fica guardado.
 --
 -- Tabela própria porque reproducao_registros exige égua em todo registro.
 -- Só contas da equipe e do Repro Team leem e gravam (proprietários não).
