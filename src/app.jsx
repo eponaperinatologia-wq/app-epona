@@ -13,7 +13,7 @@ import {
 } from './screens';
 import { isProprietarioProprio } from './utils/empresa';
 import { cobrancasPendentes } from './utils/cobrancasRepro';
-import { TIPO_BOTIJAO, TIPO_PALHETA_BOTIJAO } from './botijao-repro';
+import { TIPO_BOTIJAO, TIPO_PALHETA_BOTIJAO, fromDbBotijaoRepro, toDbBotijaoRepro } from './botijao-repro';
 // Cobranças de reprodução/parto que nunca foram lançadas: recupera a partir
 // desta data (faturas de setembro/2026 em diante).
 const COBRANCAS_PENDENTES_DESDE = '2026-09-01';
@@ -161,11 +161,14 @@ function AppEpona() {
   // tabela (tipo 'visita_agendada'), mas em estado separado pra nunca
   // entrarem em cobranças, estatísticas ou histórico de procedimentos.
   const [agendamentosRepro, setAgendamentosRepro] = useState([]);
-  // Botijão de sêmen do Repro Team: botijões e lotes de palhetas também
-  // moram em reproducao_registros (tipos próprios, sem égua) e ficam fora
-  // de registrosReproducao pelo mesmo motivo das visitas agendadas.
+  // Botijão de sêmen do Repro Team: botijões e lotes de palhetas moram na
+  // tabela botijao_repro (reproducao_registros exige égua em todo registro).
   const [botijoesRepro, setBotijoesRepro] = useState([]);
   const [palhetasRepro, setPalhetasRepro] = useState([]);
+  // null = tabela do botijão pronta; 'sem_tabela' = falta a migração;
+  // outro texto = erro ao carregar. Enquanto não está pronta, a tela avisa
+  // e nada é gravado.
+  const [botijaoReproAviso, setBotijaoReproAviso] = useState('carregando');
   const [custosFixos, setCustosFixos] = useState([]);
   const [emergencias, setEmergencias] = useState([]);
   const [emergMedicacoes, setEmergMedicacoes] = useState([]);
@@ -266,6 +269,23 @@ function AppEpona() {
    return [...proprio, ...(publica || []).filter(f => !ids.has(f.id)).map(fromDbFuncionario)];
  };
 
+ // Botijão de sêmen (Veterinária → Botijão do Repro Team), tabela própria.
+ // Nunca derruba a carga do app: sem a migração, ou com erro, a tela avisa.
+ const carregarBotijaoRepro = async () => {
+   try {
+     const { error } = await supabase.from('botijao_repro').select('id').limit(1);
+     if (error) {
+       const msg = String(error.message || '');
+       console.warn('botijao_repro:', msg);
+       return { rows: [], aviso: /relation .* does not exist|Could not find the table/i.test(msg) ? 'sem_tabela' : (msg || 'erro') };
+     }
+     return { rows: await fetchAll('botijao_repro', fromDbBotijaoRepro), aviso: null };
+   } catch (e) {
+     console.warn('botijao_repro:', e);
+     return { rows: [], aviso: String(e?.message || e || 'erro') };
+   }
+ };
+
  // ── Carregamento inicial ──────────────────────────────────────
  // Só roda com alguém logado: o banco entrega a cada conta apenas o que ela
  // pode ver (proprietário recebe só os dados dele; tabelas da equipe vêm vazias).
@@ -284,7 +304,7 @@ const loadAllData = async (user = currentUser) => {
       progProgramasData, progAplicacoesData,
       vetsExternosData, locaisReproData, centraisReproData, orcamentosReproData, genealogicosReproData, vetKmLocaisData,
       avisosReproData, faturasReproData, ajustesFaturasReproData,
-      contratosAssessoriaData, visitasClinicasData,
+      contratosAssessoriaData, visitasClinicasData, botijaoReproData,
     ] = await Promise.all([
       fetchAll('cavalos', fromDbCavalo),
       carregarProprietarios(),
@@ -342,6 +362,7 @@ const loadAllData = async (user = currentUser) => {
       fetchAll('faturas_repro_ajustes', fromDbAjusteFaturaRepro).catch(() => []),
       fetchAll('contratos_assessoria', fromDbContratoAssessoria),
       fetchAll('visitas_clinicas', fromDbVisitaClinica),
+      user?.role === 'repro' ? carregarBotijaoRepro() : Promise.resolve({ rows: [], aviso: null }),
     ]);
     setCavalos(cavalosData || []);
     let proprietariosVisiveis = propsData || [];
@@ -381,8 +402,9 @@ const loadAllData = async (user = currentUser) => {
     const tiposForaDoCaderno = new Set([TIPO_VISITA_AGENDADA, TIPO_BOTIJAO, TIPO_PALHETA_BOTIJAO]);
     setRegistrosReproducao((reprosData || []).filter(r => !tiposForaDoCaderno.has(r.tipo)));
     setAgendamentosRepro((reprosData || []).filter(r => r.tipo === TIPO_VISITA_AGENDADA));
-    setBotijoesRepro((reprosData || []).filter(r => r.tipo === TIPO_BOTIJAO));
-    setPalhetasRepro((reprosData || []).filter(r => r.tipo === TIPO_PALHETA_BOTIJAO));
+    setBotijoesRepro(botijaoReproData.rows.filter(r => r.tipo === TIPO_BOTIJAO));
+    setPalhetasRepro(botijaoReproData.rows.filter(r => r.tipo === TIPO_PALHETA_BOTIJAO));
+    setBotijaoReproAviso(botijaoReproData.aviso);
     setCustosFixos(custosFixosData || []);
     setEmergencias(emergenciasData || []);
     setEmergMedicacoes(emergMedData || []);
@@ -679,6 +701,27 @@ const loadAllData = async (user = currentUser) => {
       .subscribe();
     return () => supabase.removeChannel(ch);
   }, [currentUser?.id, currentUser?.role]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Botijão em canal próprio e só com a tabela pronta: se ela ainda não
+  // existir no banco, a inscrição falha sem derrubar o realtime acima.
+  useEffect(() => {
+    if (!currentUser || currentUser.role !== 'repro' || botijaoReproAviso) return undefined;
+    const ch = supabase.channel('epona-realtime-botijao')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'botijao_repro' }, ({ eventType: et, new: n, old: o }) => {
+        if ((et === 'INSERT' || et === 'UPDATE') && n?.id) {
+          const row = fromDbBotijaoRepro(n);
+          const setLista = row.tipo === TIPO_BOTIJAO ? setBotijoesRepro
+            : row.tipo === TIPO_PALHETA_BOTIJAO ? setPalhetasRepro : null;
+          if (setLista) setLista(prev => (prev.some(x => x.id === row.id) ? prev.map(x => (x.id === row.id ? row : x)) : [...prev, row]));
+        }
+        if (et === 'DELETE' && o?.id) {
+          setBotijoesRepro(prev => prev.filter(x => x.id !== o.id));
+          setPalhetasRepro(prev => prev.filter(x => x.id !== o.id));
+        }
+      })
+      .subscribe();
+    return () => supabase.removeChannel(ch);
+  }, [currentUser?.id, currentUser?.role, botijaoReproAviso]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Session persistence ──────────────────────────────────
   useEffect(() => {
@@ -1356,45 +1399,39 @@ const loadAllData = async (user = currentUser) => {
   };
 
   // ── Botijão de sêmen (Repro Team) ──────────────────────────
-  // x = { id?, dados, autor, vetId }. O saldo das palhetas é calculado
-  // (cadastrado − usado nas IAs), então aqui só se grava o cadastro.
-  const novaLinhaEstoqueRepro = (tipo, x, prefixo) => {
-    const hojeIso = new Date().toLocaleDateString('sv-SE');
-    return {
-      id: x.id || prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
-      eguaId: null, data: hojeIso, tipo, dados: x.dados || {}, insumosUsados: [], dataRetorno: null,
-      autor: x.autor || '', mes: hojeIso.slice(0, 7), workspaceId: 'repro', vetId: x.vetId || null, localId: null,
-    };
-  };
-  const linhaEstoqueReproDb = (n) => ({
-    id: n.id, egua_id: null, data: n.data, tipo: n.tipo, dados: n.dados, insumos_usados: [],
-    data_retorno: null, autor: n.autor, mes: n.mes, workspace_id: 'repro', vet_id: n.vetId, local_id: null,
+  // Tabela botijao_repro (migration_botijao_repro.sql). x = { id?, dados,
+  // autor, vetId }. O saldo das palhetas é calculado (cadastrado − usado nas
+  // IAs), então aqui só se grava o cadastro.
+  const novaLinhaBotijaoRepro = (tipo, x, prefixo) => ({
+    id: x.id || prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+    tipo, dados: x.dados || {}, autor: x.autor || '', vetId: x.vetId || null,
+    data: new Date().toLocaleDateString('sv-SE'), workspaceId: 'repro',
   });
   const addBotijaoRepro = (b) => {
-    const novo = novaLinhaEstoqueRepro(TIPO_BOTIJAO, b, 'btj_');
+    const novo = novaLinhaBotijaoRepro(TIPO_BOTIJAO, b, 'btj_');
     setBotijoesRepro(prev => (prev.some(x => x.id === novo.id) ? prev : [...prev, novo]));
     // Botijões padrão têm id fixo: se outro aparelho já criou, não duplica.
-    if (b.id) dbInsertIgnore('reproducao_registros', linhaEstoqueReproDb(novo));
-    else dbInsert('reproducao_registros', linhaEstoqueReproDb(novo));
+    if (b.id) dbInsertIgnore('botijao_repro', toDbBotijaoRepro(novo));
+    else dbInsert('botijao_repro', toDbBotijaoRepro(novo));
     return novo;
   };
   const updateBotijaoRepro = (id, patch) => {
     setBotijoesRepro(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
-    if ('dados' in patch) dbUpdate('reproducao_registros', id, { dados: patch.dados || {} });
+    if ('dados' in patch) dbUpdate('botijao_repro', id, { dados: patch.dados || {} });
   };
   const addPalhetaRepro = (p) => {
-    const novo = novaLinhaEstoqueRepro(TIPO_PALHETA_BOTIJAO, p, 'plh_');
+    const novo = novaLinhaBotijaoRepro(TIPO_PALHETA_BOTIJAO, p, 'plh_');
     setPalhetasRepro(prev => [...prev, novo]);
-    dbInsert('reproducao_registros', linhaEstoqueReproDb(novo));
+    dbInsert('botijao_repro', toDbBotijaoRepro(novo));
     return novo;
   };
   const updatePalhetaRepro = (id, patch) => {
     setPalhetasRepro(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
-    if ('dados' in patch) dbUpdate('reproducao_registros', id, { dados: patch.dados || {} });
+    if ('dados' in patch) dbUpdate('botijao_repro', id, { dados: patch.dados || {} });
   };
   const deletePalhetaRepro = (id) => {
     setPalhetasRepro(prev => prev.filter(x => x.id !== id));
-    dbDelete('reproducao_registros', id);
+    dbDelete('botijao_repro', id);
   };
 
   // ── Avisos Repro (mural persistente) ──────────────────────
@@ -2723,6 +2760,7 @@ const loadAllData = async (user = currentUser) => {
       deleteAgendamentoRepro={deleteAgendamentoRepro}
       botijoesRepro={botijoesRepro}
       palhetasRepro={palhetasRepro}
+      botijaoReproAviso={botijaoReproAviso}
       addBotijaoRepro={addBotijaoRepro}
       updateBotijaoRepro={updateBotijaoRepro}
       addPalhetaRepro={addPalhetaRepro}

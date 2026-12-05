@@ -15,7 +15,7 @@ import { ReproOrcamentos } from './orcamentos-repro';
 import { ReproGenealogico, RegistroInspecaoModal } from './genealogico-repro';
 import { EguaGestanteDetalheScreen } from './gestacao';
 import { PartoDetalheScreen } from './partos';
-import { EstoqueSemenContext, ReproBotijao, CampoGaranhaoIA, lotesComSaldo, botijoesAtivos, resumoPalhetasEstoque } from './botijao-repro';
+import { EstoqueSemenContext, ReproBotijao, CampoGaranhaoIA, lotesComSaldo, botijoesAtivos, botijoesDoUsuarioPrimeiro, resumoPalhetasEstoque } from './botijao-repro';
 
 const CORES_TAB_ATIVA = '#7c2d8c';
 
@@ -8802,7 +8802,7 @@ function preFillDoEvento(ev, { deleteAgendamentoRepro = null, localPadraoId = nu
 export function ReproApp({
   currentUser, vetsExternos, locaisRepro, proprietarios, cavalos, registrosReproducao = [],
   agendamentosRepro = [], addAgendamentoRepro, updateAgendamentoRepro, deleteAgendamentoRepro,
-  botijoesRepro = [], palhetasRepro = [], addBotijaoRepro, updateBotijaoRepro,
+  botijoesRepro = [], palhetasRepro = [], botijaoReproAviso = null, addBotijaoRepro, updateBotijaoRepro,
   addPalhetaRepro, updatePalhetaRepro, deletePalhetaRepro,
   centraisRepro = [],
   orcamentosRepro = [], addOrcamentoRepro, updateOrcamentoRepro, deleteOrcamentoRepro,
@@ -8919,12 +8919,13 @@ export function ReproApp({
   const registrosReproTodos = useMemo(() => (registrosReproducao || []).filter(r => r.workspaceId === 'repro'), [registrosReproducao]);
   // Estoque do botijão para o formulário de IA (escolher o garanhão e baixar
   // palhetas). O consumo conta as IAs de TODOS os locais, não só do filtro.
+  // Botijões com a cor do vet dono, o do usuário primeiro.
   const estoqueSemen = useMemo(() => ({
-    botijoes: botijoesAtivos(botijoesRepro),
+    botijoes: botijoesDoUsuarioPrimeiro(botijoesAtivos(botijoesRepro, vetsExternos), currentUser),
     lotesRows: palhetasRepro,
     registros: registrosReproTodos,
     currentUser,
-  }), [botijoesRepro, palhetasRepro, registrosReproTodos, currentUser]);
+  }), [botijoesRepro, vetsExternos, palhetasRepro, registrosReproTodos, currentUser]);
   const palhetasNoBotijao = useMemo(() => {
     const ativos = new Set(estoqueSemen.botijoes.map(b => b.id));
     return lotesComSaldo(palhetasRepro, registrosReproTodos)
@@ -9129,6 +9130,8 @@ export function ReproApp({
       registrosRepro={registrosReproTodos}
       eguasLookup={eguasReproTodas}
       propRepro={propReproTodos}
+      vetsExternos={vetsExternos}
+      aviso={botijaoReproAviso}
       currentUser={currentUser}
       addBotijao={addBotijaoRepro}
       updateBotijao={updateBotijaoRepro}
