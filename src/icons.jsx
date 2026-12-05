@@ -125,6 +125,9 @@ const Icon = ({ name, size = 24, color = 'currentColor', style = {} }) => {
         <rect x="16" y="6" width="3" height="14" rx="0.5" fill={color} stroke="none"/>
         <path d="M3 20h18"/>
       </svg>;
+    case 'botijao':
+      // Botijão de nitrogênio: corpo com gargalo e tampa
+      return <svg {...props}><path d="M9.5 2.5h5"/><path d="M10.5 2.5v3.3C7.6 6.6 5.5 8.7 5.5 11.7V19a2.5 2.5 0 0 0 2.5 2.5h8a2.5 2.5 0 0 0 2.5-2.5v-7.3c0-3-2.1-5.1-5-5.9V2.5"/><path d="M5.5 13.5h13M5.5 17.5h13"/></svg>;
     case 'test-tube':
       // Tubo de coleta com sangue no fundo
       return <svg {...props}>

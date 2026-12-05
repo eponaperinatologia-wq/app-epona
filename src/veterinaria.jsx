@@ -595,6 +595,10 @@ export function VeterinariaScreen({
   // Se fornecido, mostra card "Registros Genealógicos" na grade e
   // dispara este callback ao clicar. Uso: Repro Team (ABCCH).
   onOpenGenealogicos = null,
+  // Se fornecido, mostra o card "Botijão" (estoque de palhetas de sêmen)
+  // e dispara este callback ao clicar. Uso: Repro Team.
+  onOpenBotijao = null,
+  botijaoBadge = null,
   // Se fornecido, mostra botão "+" em Gestação e Partos pra abrir
   // cadastro de nova égua gestante (usado no repro team).
   onCadastrarGestante = null,
@@ -900,6 +904,11 @@ export function VeterinariaScreen({
     },
     { id: 'anotacoes', label: 'Anotações\nClínicas', icon: 'edit', cor: '#7c3aed', bg: '#f3e8ff', badge: totalAnotacoes > 0 ? `${totalAnotacoes} registro${totalAnotacoes>1?'s':''}` : 'Novo', badgeCor: '#7c3aed' },
     { id: 'reproducao', label: 'Reprodução', icon: 'sperm-egg', cor: '#7c2d8c', bg: '#f5e8ff', badge: (registrosReproducao||[]).length > 0 ? `${(registrosReproducao||[]).length} registro${(registrosReproducao||[]).length>1?'s':''}` : 'Caderno · Planner', badgeCor: '#7c2d8c' },
+    // Só no shell Repro Team: estoque de sêmen nos botijões
+    ...(onOpenBotijao ? [{
+      id: 'botijao', label: 'Botijão', icon: 'botijao', cor: '#0369a1', bg: '#e0f2fe',
+      badge: botijaoBadge || 'Estoque de sêmen', badgeCor: '#0369a1',
+    }] : []),
     {
       id: 'gestacao', label: 'Gestação\ne Parto', icon: 'heart', cor: '#9d174d', bg: '#fce7f3',
       badge: gestantes.length > 0 ? `${gestantes.length} gestante${gestantes.length > 1 ? 's' : ''}` : null,
@@ -959,6 +968,7 @@ export function VeterinariaScreen({
               // dispara ele em vez de abrir a tela antiga
               if (card.id === 'reproducao' && onOpenReproducao) return onOpenReproducao();
               if (card.id === 'genealogicos' && onOpenGenealogicos) return onOpenGenealogicos();
+              if (card.id === 'botijao' && onOpenBotijao) return onOpenBotijao();
               setSecao(card.id);
             }} style={{
               background: card.emBreve ? 'var(--soft)' : 'var(--card)',

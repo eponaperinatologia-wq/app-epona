@@ -13,6 +13,7 @@ import {
 } from './screens';
 import { isProprietarioProprio } from './utils/empresa';
 import { cobrancasPendentes } from './utils/cobrancasRepro';
+import { TIPO_BOTIJAO, TIPO_PALHETA_BOTIJAO } from './botijao-repro';
 // Cobranças de reprodução/parto que nunca foram lançadas: recupera a partir
 // desta data (faturas de setembro/2026 em diante).
 const COBRANCAS_PENDENTES_DESDE = '2026-09-01';
@@ -160,6 +161,11 @@ function AppEpona() {
   // tabela (tipo 'visita_agendada'), mas em estado separado pra nunca
   // entrarem em cobranças, estatísticas ou histórico de procedimentos.
   const [agendamentosRepro, setAgendamentosRepro] = useState([]);
+  // Botijão de sêmen do Repro Team: botijões e lotes de palhetas também
+  // moram em reproducao_registros (tipos próprios, sem égua) e ficam fora
+  // de registrosReproducao pelo mesmo motivo das visitas agendadas.
+  const [botijoesRepro, setBotijoesRepro] = useState([]);
+  const [palhetasRepro, setPalhetasRepro] = useState([]);
   const [custosFixos, setCustosFixos] = useState([]);
   const [emergencias, setEmergencias] = useState([]);
   const [emergMedicacoes, setEmergMedicacoes] = useState([]);
@@ -372,8 +378,11 @@ const loadAllData = async (user = currentUser) => {
     setMedicoes(medicoesData || []);
     setAnotacoesClinicas(anotacoesData || []);
     setExames(examesData || []);
-    setRegistrosReproducao((reprosData || []).filter(r => r.tipo !== TIPO_VISITA_AGENDADA));
+    const tiposForaDoCaderno = new Set([TIPO_VISITA_AGENDADA, TIPO_BOTIJAO, TIPO_PALHETA_BOTIJAO]);
+    setRegistrosReproducao((reprosData || []).filter(r => !tiposForaDoCaderno.has(r.tipo)));
     setAgendamentosRepro((reprosData || []).filter(r => r.tipo === TIPO_VISITA_AGENDADA));
+    setBotijoesRepro((reprosData || []).filter(r => r.tipo === TIPO_BOTIJAO));
+    setPalhetasRepro((reprosData || []).filter(r => r.tipo === TIPO_PALHETA_BOTIJAO));
     setCustosFixos(custosFixosData || []);
     setEmergencias(emergenciasData || []);
     setEmergMedicacoes(emergMedData || []);
@@ -1343,6 +1352,48 @@ const loadAllData = async (user = currentUser) => {
   };
   const deleteAgendamentoRepro = (id) => {
     setAgendamentosRepro(prev => prev.filter(a => a.id !== id));
+    dbDelete('reproducao_registros', id);
+  };
+
+  // ── Botijão de sêmen (Repro Team) ──────────────────────────
+  // x = { id?, dados, autor, vetId }. O saldo das palhetas é calculado
+  // (cadastrado − usado nas IAs), então aqui só se grava o cadastro.
+  const novaLinhaEstoqueRepro = (tipo, x, prefixo) => {
+    const hojeIso = new Date().toLocaleDateString('sv-SE');
+    return {
+      id: x.id || prefixo + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
+      eguaId: null, data: hojeIso, tipo, dados: x.dados || {}, insumosUsados: [], dataRetorno: null,
+      autor: x.autor || '', mes: hojeIso.slice(0, 7), workspaceId: 'repro', vetId: x.vetId || null, localId: null,
+    };
+  };
+  const linhaEstoqueReproDb = (n) => ({
+    id: n.id, egua_id: null, data: n.data, tipo: n.tipo, dados: n.dados, insumos_usados: [],
+    data_retorno: null, autor: n.autor, mes: n.mes, workspace_id: 'repro', vet_id: n.vetId, local_id: null,
+  });
+  const addBotijaoRepro = (b) => {
+    const novo = novaLinhaEstoqueRepro(TIPO_BOTIJAO, b, 'btj_');
+    setBotijoesRepro(prev => (prev.some(x => x.id === novo.id) ? prev : [...prev, novo]));
+    // Botijões padrão têm id fixo: se outro aparelho já criou, não duplica.
+    if (b.id) dbInsertIgnore('reproducao_registros', linhaEstoqueReproDb(novo));
+    else dbInsert('reproducao_registros', linhaEstoqueReproDb(novo));
+    return novo;
+  };
+  const updateBotijaoRepro = (id, patch) => {
+    setBotijoesRepro(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
+    if ('dados' in patch) dbUpdate('reproducao_registros', id, { dados: patch.dados || {} });
+  };
+  const addPalhetaRepro = (p) => {
+    const novo = novaLinhaEstoqueRepro(TIPO_PALHETA_BOTIJAO, p, 'plh_');
+    setPalhetasRepro(prev => [...prev, novo]);
+    dbInsert('reproducao_registros', linhaEstoqueReproDb(novo));
+    return novo;
+  };
+  const updatePalhetaRepro = (id, patch) => {
+    setPalhetasRepro(prev => prev.map(x => (x.id === id ? { ...x, ...patch } : x)));
+    if ('dados' in patch) dbUpdate('reproducao_registros', id, { dados: patch.dados || {} });
+  };
+  const deletePalhetaRepro = (id) => {
+    setPalhetasRepro(prev => prev.filter(x => x.id !== id));
     dbDelete('reproducao_registros', id);
   };
 
@@ -2670,6 +2721,13 @@ const loadAllData = async (user = currentUser) => {
       addAgendamentoRepro={addAgendamentoRepro}
       updateAgendamentoRepro={updateAgendamentoRepro}
       deleteAgendamentoRepro={deleteAgendamentoRepro}
+      botijoesRepro={botijoesRepro}
+      palhetasRepro={palhetasRepro}
+      addBotijaoRepro={addBotijaoRepro}
+      updateBotijaoRepro={updateBotijaoRepro}
+      addPalhetaRepro={addPalhetaRepro}
+      updatePalhetaRepro={updatePalhetaRepro}
+      deletePalhetaRepro={deletePalhetaRepro}
       insumos={insumos}
       servicos={servicos}
       addLocalRepro={addLocalRepro}

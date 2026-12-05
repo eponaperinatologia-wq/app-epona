@@ -15,6 +15,7 @@ import { ReproOrcamentos } from './orcamentos-repro';
 import { ReproGenealogico, RegistroInspecaoModal } from './genealogico-repro';
 import { EguaGestanteDetalheScreen } from './gestacao';
 import { PartoDetalheScreen } from './partos';
+import { EstoqueSemenContext, ReproBotijao, CampoGaranhaoIA, lotesComSaldo, botijoesAtivos, resumoPalhetasEstoque } from './botijao-repro';
 
 const CORES_TAB_ATIVA = '#7c2d8c';
 
@@ -4874,11 +4875,23 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
     if (!canSave) return;
     const mes = data.slice(0, 7);
     const finalInsumos = montarInsumosFinais({ manuais: insumosUsados, tipo, dados, insumos, servicos });
+    // Guarda os manuais à parte para que a edição não duplique os automáticos.
+    const dadosSalvos = { ...dados, insumosManuais: insumosUsados.map(u => ({ insumoId: u.insumoId, qtd: Number(u.qtd) || 0 })) };
+    // Palhetas do botijão: só a IA baixa estoque. Linhas zeradas saem; sem
+    // nenhuma, a IA fica como sêmen "de fora" e não baixa nada.
+    const palhetasDoBotijao = tipo === 'inseminacao_artificial' && Array.isArray(dados.palhetasEstoque)
+      ? dados.palhetasEstoque.filter(u => u?.loteId && Math.floor(Number(u.qtd) || 0) > 0)
+      : [];
+    if (palhetasDoBotijao.length > 0) {
+      dadosSalvos.palhetasEstoque = palhetasDoBotijao;
+      dadosSalvos.qtdPalhetas = String(palhetasDoBotijao.reduce((s, u) => s + Math.floor(Number(u.qtd) || 0), 0));
+    } else {
+      delete dadosSalvos.palhetasEstoque;
+    }
     const payload = {
       id: registro?.id || 'rr_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       eguaId, data, tipo,
-      // Guarda os manuais à parte para que a edição não duplique os automáticos.
-      dados: { ...dados, insumosManuais: insumosUsados.map(u => ({ insumoId: u.insumoId, qtd: Number(u.qtd) || 0 })) },
+      dados: dadosSalvos,
       dataRetorno: dataRetorno || null,
       insumosUsados: finalInsumos,
       // Editar não troca o vet/autor do registro (mudava km e divisão da equipe).
@@ -5043,11 +5056,25 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
       {tipo === 'inseminacao_artificial' && (
         <>
           <FormField label="Garanhão">
-            <input value={dados.garanhao || ''} onChange={e => setDado('garanhao', e.target.value)} style={inputStyle} placeholder="Nome do garanhão" />
+            {/* Do botijão (baixa as palhetas do estoque) ou digitado, para
+                sêmen que não está no estoque. */}
+            <CampoGaranhaoIA
+              registroId={registro?.id || null}
+              garanhao={dados.garanhao || ''}
+              palhetasEstoque={dados.palhetasEstoque}
+              onChange={(patch) => setDados(d => ({ ...d, ...patch }))}
+              inputStyle={inputStyle}
+            />
           </FormField>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <FormField label="Palhetas usadas">
-              <input type="number" min="0" step="1" value={dados.qtdPalhetas || ''} onChange={e => setDado('qtdPalhetas', e.target.value)} style={inputStyle} />
+              {Array.isArray(dados.palhetasEstoque) ? (
+                <input type="number" value={dados.qtdPalhetas || ''} readOnly
+                  title="Soma das palhetas tiradas do botijão"
+                  style={{ ...inputStyle, background: 'var(--soft)', color: 'var(--ink-2)' }} />
+              ) : (
+                <input type="number" min="0" step="1" value={dados.qtdPalhetas || ''} onChange={e => setDado('qtdPalhetas', e.target.value)} style={inputStyle} />
+              )}
             </FormField>
             <FormField label="Ovulações">
               <input type="number" min="0" step="1" value={dados.ovulacoes || ''} onChange={e => setDado('ovulacoes', e.target.value)} style={inputStyle} placeholder="0, 1 ou 2" />
@@ -5691,6 +5718,7 @@ function DetalheRegistroRepro({ registro, eguasRepro, propRepro, locaisRepro, ve
           <>
             <DetalheLinha label="Garanhão" valor={d.garanhao} />
             <DetalheLinha label="Palhetas" valor={d.qtdPalhetas} />
+            <DetalheLinha label="Do botijão" valor={resumoPalhetasEstoque(d.palhetasEstoque) || null} />
             <DetalheLinha label="Ovulações" valor={d.ovulacoes} />
             <DetalheLinha label="Momento" valor={d.momento === 'pre_ovulacao' ? 'Pré-ovulação' : d.momento === 'pos_ovulacao' ? 'Pós-ovulação' : null} />
             <DetalheLinha label="Destino" valor={d.destino === 'prenhez' ? 'Prenhez na própria égua' : d.destino === 'transferencia' ? 'Transferência de embrião' : null} />
@@ -8774,6 +8802,8 @@ function preFillDoEvento(ev, { deleteAgendamentoRepro = null, localPadraoId = nu
 export function ReproApp({
   currentUser, vetsExternos, locaisRepro, proprietarios, cavalos, registrosReproducao = [],
   agendamentosRepro = [], addAgendamentoRepro, updateAgendamentoRepro, deleteAgendamentoRepro,
+  botijoesRepro = [], palhetasRepro = [], addBotijaoRepro, updateBotijaoRepro,
+  addPalhetaRepro, updatePalhetaRepro, deletePalhetaRepro,
   centraisRepro = [],
   orcamentosRepro = [], addOrcamentoRepro, updateOrcamentoRepro, deleteOrcamentoRepro,
   genealogicosRepro = [], addGenealogicoRepro, updateGenealogicoRepro, deleteGenealogicoRepro,
@@ -8887,6 +8917,20 @@ export function ReproApp({
   const propReproTodos = useMemo(() => proprietarios.filter(p => p.workspaceId === 'repro'), [proprietarios]);
   const eguasReproTodas = useMemo(() => cavalos.filter(c => c.workspaceId === 'repro'), [cavalos]);
   const registrosReproTodos = useMemo(() => (registrosReproducao || []).filter(r => r.workspaceId === 'repro'), [registrosReproducao]);
+  // Estoque do botijão para o formulário de IA (escolher o garanhão e baixar
+  // palhetas). O consumo conta as IAs de TODOS os locais, não só do filtro.
+  const estoqueSemen = useMemo(() => ({
+    botijoes: botijoesAtivos(botijoesRepro),
+    lotesRows: palhetasRepro,
+    registros: registrosReproTodos,
+    currentUser,
+  }), [botijoesRepro, palhetasRepro, registrosReproTodos, currentUser]);
+  const palhetasNoBotijao = useMemo(() => {
+    const ativos = new Set(estoqueSemen.botijoes.map(b => b.id));
+    return lotesComSaldo(palhetasRepro, registrosReproTodos)
+      .filter(l => ativos.has(l.botijaoId))
+      .reduce((s, l) => s + l.disponivel, 0);
+  }, [estoqueSemen, palhetasRepro, registrosReproTodos]);
   // Datasets filtrados pelo local selecionado (se houver)
   const propRepro = useMemo(() => {
     if (!localFiltroId) return propReproTodos;
@@ -9078,6 +9122,21 @@ export function ReproApp({
       updateRegistroReproducao={updateRegistroReproducao}
       genealogicosRepro={genealogicosRepro}
     />;
+  } else if (screen === 'repro-vet-botijao') {
+    content = <ReproBotijao
+      botijoesRepro={botijoesRepro}
+      palhetasRepro={palhetasRepro}
+      registrosRepro={registrosReproTodos}
+      eguasLookup={eguasReproTodas}
+      propRepro={propReproTodos}
+      currentUser={currentUser}
+      addBotijao={addBotijaoRepro}
+      updateBotijao={updateBotijaoRepro}
+      addPalheta={addPalhetaRepro}
+      updatePalheta={updatePalhetaRepro}
+      deletePalheta={deletePalhetaRepro}
+      onBack={() => setScreen('repro-vet')}
+    />;
   } else if (screen === 'repro-vet-genealogico') {
     content = (
       <div>
@@ -9164,6 +9223,8 @@ export function ReproApp({
       setSelected={(idSel) => setVetSelectedId(idSel)}
       onOpenReproducao={() => { setTab('vet'); setScreen('repro-vet-reproducao'); }}
       onOpenGenealogicos={() => { setTab('vet'); setScreen('repro-vet-genealogico'); }}
+      onOpenBotijao={addBotijaoRepro ? () => { setTab('vet'); setScreen('repro-vet-botijao'); } : null}
+      botijaoBadge={palhetasNoBotijao > 0 ? `${palhetasNoBotijao} palheta${palhetasNoBotijao > 1 ? 's' : ''}` : 'Estoque de sêmen'}
       onCadastrarGestante={abrirCadastroGestante}
       partos={filtraPorEgua(vetBundle.partos, 'eguaId').concat(filtraPorEgua(vetBundle.partos, 'potroId')).filter((v, i, a) => a.findIndex(x => x.id === v.id) === i)}
       cavalos={eguasRepro}
@@ -9355,7 +9416,9 @@ export function ReproApp({
       </div>
 
       <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
-        {content}
+        <EstoqueSemenContext.Provider value={estoqueSemen}>
+          {content}
+        </EstoqueSemenContext.Provider>
       </div>
       <div style={{ flexShrink: 0 }}>
         <TabBar tab={tab} setTab={setTab} setScreen={setScreen} />
