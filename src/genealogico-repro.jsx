@@ -69,6 +69,36 @@ function FormField({ label, children }) {
   );
 }
 
+// Ordem da lista: data de nascimento do potro; quem ainda não nasceu entra
+// pela previsão de nascimento (cobertura + 330 dias, a mesma conta do
+// previsaoParto da tela de Gestação). Mais recentes em cima; processo sem
+// data nenhuma vai para o fim.
+const DIAS_GESTACAO = 330;
+// Embrião vai para a receptora com uns 8 dias: sem a data da IA, a da TE
+// menos 8 dias faz as vezes da cobertura.
+const IDADE_EMBRIAO_NA_TE = 8;
+const somarDias = (iso, dias) => {
+  const d = new Date(`${String(iso || '').slice(0, 10)}T12:00:00`);
+  if (Number.isNaN(d.getTime())) return null;
+  d.setDate(d.getDate() + dias);
+  return d.toLocaleDateString('sv-SE');
+};
+export function nascimentoOuPrevisao(g) {
+  const nasc = String(g?.nascimentoData || '').slice(0, 10);
+  if (nasc) return { data: nasc, prevista: false };
+  const cobertura = g?.dataIa ? String(g.dataIa).slice(0, 10)
+    : (g?.dataTe ? somarDias(g.dataTe, -IDADE_EMBRIAO_NA_TE) : null);
+  const data = cobertura ? somarDias(cobertura, DIAS_GESTACAO) : null;
+  return { data, prevista: !!data };
+}
+export function ordenarGenealogicos(lista = []) {
+  return lista
+    .map(g => ({ g, chave: nascimentoOuPrevisao(g).data || '' }))
+    .sort((a, b) => b.chave.localeCompare(a.chave)
+      || String(b.g.criadoEm || '').localeCompare(String(a.g.criadoEm || '')))
+    .map(x => x.g);
+}
+
 // Progresso: quantos itens do checklist estão feitos (0 a 6).
 // 1. cobrição, 2. nascimento data+sexo, 3. comunicado nascimento,
 // 4. pré-registro, 5. inspeção. Nascimento conta como 1 só quando
@@ -94,7 +124,7 @@ export function ReproGenealogico({
   const [editId, setEditId] = useState(null);
 
   const lista = useMemo(() => {
-    const base = [...genealogicosRepro].sort((a, b) => (b.criadoEm || '').localeCompare(a.criadoEm || ''));
+    const base = ordenarGenealogicos(genealogicosRepro);
     const porStatus = filtro === 'todos' ? base
       : filtro === 'concluidos' ? base.filter(g => g.status === 'concluido')
       : base.filter(g => g.status !== 'concluido');
@@ -189,6 +219,8 @@ function CardGenealogico({ g, onAbrir }) {
   // principal e o cruzamento fica como subtítulo discreto.
   const temPotro = !!(g.nomePotro && g.nascimentoData);
   const sexoIcon = g.nascimentoSexo === 'macho' ? '♂' : g.nascimentoSexo === 'femea' ? '♀' : '';
+  // Data que ordena a lista: nascimento ou previsão.
+  const ref = nascimentoOuPrevisao(g);
   return (
     <button onClick={onAbrir} style={{
       width: '100%', textAlign: 'left',
@@ -221,6 +253,11 @@ function CardGenealogico({ g, onAbrir }) {
                 {g.receptoraNome ? ` · Rec.: ${g.receptoraNome}` : ''}
                 {g.dataIa ? ` · IA ${fmtDataBr(g.dataIa)}` : ''}
               </div>
+              {ref.data && (
+                <div style={{ fontSize: 11, color: ref.prevista ? 'var(--ink-3)' : 'var(--ink-2)', marginTop: 2, fontWeight: 600 }}>
+                  {ref.prevista ? `Previsão de nascimento: ${fmtDataBr(ref.data)}` : `Nasceu em ${fmtDataBr(ref.data)}`}
+                </div>
+              )}
             </>
           )}
         </div>

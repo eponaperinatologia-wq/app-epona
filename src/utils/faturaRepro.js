@@ -633,6 +633,39 @@ export function calcFaturaRepro(propId, ref, deps, opts = {}) {
 }
 
 // ─────────────────────────────────────────────────────────────
+// Faturas fechadas antes de 07/12/2026 não guardavam no snapshot as linhas
+// de inspeção ABCCH (registro genealógico) nem de aluguel de receptora,
+// embora o total já as contasse. Para a tela e o PDF mostrarem o que forma
+// o total, recalcula essas duas seções com os dados de hoje — e só as usa se
+// fecharem exatamente a diferença. Valores e total nunca mudam.
+// `calcular` devolve o cálculo atual da fatura (calcFaturaRepro).
+// ─────────────────────────────────────────────────────────────
+const TOTAIS_DAS_SECOES = [
+  'visitasTotal', 'insumosTotal', 'procedimentosTotal', 'avulsosTotal',
+  'resultadosTotal', 'alugueisTotal', 'assessoriasTotal', 'inspecoesTotal',
+];
+export function comSecoesQueFaltam(snapshot, calcular) {
+  if (!snapshot || (snapshot.inspecoesLinhas && snapshot.alugueisLinhas)) return snapshot;
+  const somaSecoes = TOTAIS_DAS_SECOES.reduce((s, k) => s + (Number(snapshot[k]) || 0), 0);
+  const falta = (Number(snapshot.total) || 0) - somaSecoes;
+  if (falta < 0.005) return snapshot;
+  const atual = calcular() || {};
+  const extra = {};
+  let somaExtra = 0;
+  if (!snapshot.inspecoesLinhas) {
+    extra.inspecoesLinhas = atual.inspecoesLinhas || [];
+    extra.inspecoesTotal = atual.inspecoesTotal || 0;
+    somaExtra += extra.inspecoesTotal;
+  }
+  if (!snapshot.alugueisLinhas) {
+    extra.alugueisLinhas = atual.alugueisLinhas || [];
+    extra.alugueisTotal = atual.alugueisTotal || 0;
+    somaExtra += extra.alugueisTotal;
+  }
+  return Math.abs(somaExtra - falta) < 0.01 ? { ...snapshot, ...extra } : snapshot;
+}
+
+// ─────────────────────────────────────────────────────────────
 // Nome da égua nas linhas da fatura (visitas, insumos, procedimentos e
 // avulsos). Roda na tela e no PDF, tanto sobre o cálculo quanto sobre o
 // snapshot de fatura fechada — as fechadas antes de 03/11/2026 não guardavam

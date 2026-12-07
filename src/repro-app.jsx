@@ -6,7 +6,7 @@ import { Icon } from './icons';
 import { norm, formatBRL, CATEGORIAS_INSUMOS, CATEGORIAS_SERVICOS } from './data';
 import { TopBar } from './screens';
 import { trocarSenhaVetExterno } from './auth-vet-externo';
-import { calcFaturaRepro, calcFaturasExternas, dividirFatura, servicosPadrao, servicoTeParaResultado, INICIO_INSUMOS_DO_VET, INICIO_PROCEDIMENTOS_70_30, comEguasNaFatura, textoComEgua } from './utils/faturaRepro';
+import { calcFaturaRepro, calcFaturasExternas, dividirFatura, servicosPadrao, servicoTeParaResultado, INICIO_INSUMOS_DO_VET, INICIO_PROCEDIMENTOS_70_30, comEguasNaFatura, comSecoesQueFaltam, textoComEgua } from './utils/faturaRepro';
 import { gerarPdfFaturaRepro, nomePdfFaturaRepro } from './utils/pdfFaturaRepro';
 import { sendPush } from './utils/push';
 import { SwitcherContas } from './multiSessionUi';
@@ -7541,10 +7541,12 @@ function ReproFaturas({
     .sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt'))
     .map(p => {
       const persist = faturaPersistida(p.id);
-      // Se já tem fatura persistida, usa o snapshot — não recalcula.
+      // Se já tem fatura persistida, usa o snapshot — não recalcula (só
+      // completa as linhas que snapshots antigos não guardavam).
+      const calcular = () => calcFaturaRepro(p.id, mesRef, deps, { agruparDescartaveis: true });
       const fat = persist?.snapshot?.total !== undefined
-        ? persist.snapshot
-        : calcFaturaRepro(p.id, mesRef, deps, { agruparDescartaveis: true });
+        ? comSecoesQueFaltam(persist.snapshot, calcular)
+        : calcular();
       return { prop: p, fat, persist };
     })
     .filter(x => x.fat.total > 0 || x.persist || (x.fat.resultadosSemValor || []).length > 0);
@@ -7640,7 +7642,9 @@ function ReproFaturas({
                   (fat.procedimentosLinhas || []).length ? `${fat.procedimentosLinhas.length} proc.` : null,
                   (fat.avulsosLinhas || []).length ? `${fat.avulsosLinhas.length} avulso(s)` : null,
                   (fat.resultadosLinhas || []).length ? `${fat.resultadosLinhas.length} DG45+` : null,
+                  (fat.alugueisLinhas || []).length ? `${fat.alugueisLinhas.length} aluguel(éis) de receptora` : null,
                   (fat.assessoriasLinhas || []).length ? `${fat.assessoriasLinhas.length} assess.` : null,
+                  (fat.inspecoesLinhas || []).length ? `${fat.inspecoesLinhas.length} reg. genealógico` : null,
                 ].filter(Boolean).join(' · ')}
               </div>
               {(fat.resultadosSemValor || []).length > 0 && (
@@ -7766,7 +7770,9 @@ function ReproFaturaDetalhe({
       procedimentosLinhas: fatura.procedimentosLinhas || [], procedimentosTotal: fatura.procedimentosTotal || 0,
       avulsosLinhas: fatura.avulsosLinhas || [], avulsosTotal: fatura.avulsosTotal || 0,
       resultadosLinhas: fatura.resultadosLinhas || [], resultadosTotal: fatura.resultadosTotal || 0,
+      alugueisLinhas: fatura.alugueisLinhas || [], alugueisTotal: fatura.alugueisTotal || 0,
       assessoriasLinhas: fatura.assessoriasLinhas || [], assessoriasTotal: fatura.assessoriasTotal || 0,
+      inspecoesLinhas: fatura.inspecoesLinhas || [], inspecoesTotal: fatura.inspecoesTotal || 0,
       total: fatura.total || 0,
     };
     const divisao = dividirFatura(fatura, vetsExternos);
@@ -8151,10 +8157,30 @@ function ReproFaturaDetalhe({
             readOnly: true,
           }))} />
         )}
+        {(fatura.alugueisLinhas || []).length > 0 && (
+          <SecaoFat titulo={`Aluguel de receptora · ${formatBRL(fatura.alugueisTotal)}`} linhas={fatura.alugueisLinhas.map(l => ({
+            // A receptora é de outro proprietário: a fatura mostra só a doadora.
+            principal: `Aluguel de receptora — ${l.doadoraNome || 'doadora'}`,
+            sub: `${fmtDataBr(l.data)} · DG45+`,
+            valor: l.valor,
+            readOnly: true,
+          }))} />
+        )}
         {(fatura.assessoriasLinhas || []).length > 0 && (
           <SecaoFat titulo={`Assessoria clínica · ${formatBRL(fatura.assessoriasTotal)}`} linhas={fatura.assessoriasLinhas.map(l => ({
             principal: l.descricao,
             sub: `${fmtDataBr(l.data)}${(l.vetsParticipantes || []).length > 0 ? ' · ' + l.vetsParticipantes.map(id => vetNome(id).split(' ')[0]).join(', ') : ''}`,
+            valor: l.valor,
+            readOnly: true,
+          }))} />
+        )}
+        {(fatura.inspecoesLinhas || []).length > 0 && (
+          <SecaoFat titulo={`Registro genealógico · ${formatBRL(fatura.inspecoesTotal)}`} linhas={fatura.inspecoesLinhas.map(l => ({
+            principal: `${l.servicoNome || 'Inspeção ABCCH'} — ${l.potroLabel}`,
+            sub: [
+              fmtDataBr(l.data), l.localNome,
+              l.valorKm > 0 ? `serviço ${formatBRL(l.valorServico)} + visita ${formatBRL(l.valorKm)}` : null,
+            ].filter(Boolean).join(' · '),
             valor: l.valor,
             readOnly: true,
           }))} />
