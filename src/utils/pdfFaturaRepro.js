@@ -1,6 +1,8 @@
 // PDF da fatura Repro — mesmo estilo (paleta cream + verde) da fatura
 // do Epona Stud, ajustado às seções do time repro: Visitas, Insumos,
-// Procedimentos IA/TE, Serviços avulsos, Resultado reprodutivo.
+// Procedimentos IA/TE, Serviços avulsos, Resultado reprodutivo, Aluguel de
+// receptora, Assessoria clínica e Registro genealógico (inspeção ABCCH).
+// Toda seção que entra no total tem as suas linhas aqui.
 
 import { jsPDF } from 'jspdf';
 import { textoComEgua } from './faturaRepro';
@@ -17,8 +19,10 @@ export function gerarPdfFaturaRepro({ fatura, mesNome, empresa = {}, vetsExterno
     proprietario, ref,
     visitasLinhas = [], insumosLinhas = [], procedimentosLinhas = [],
     avulsosLinhas = [], resultadosLinhas = [],
+    alugueisLinhas = [], assessoriasLinhas = [], inspecoesLinhas = [],
     visitasTotal = 0, insumosTotal = 0, procedimentosTotal = 0,
-    avulsosTotal = 0, resultadosTotal = 0, total = 0,
+    avulsosTotal = 0, resultadosTotal = 0,
+    alugueisTotal = 0, assessoriasTotal = 0, inspecoesTotal = 0, total = 0,
   } = fatura;
 
   const W = 105;
@@ -202,6 +206,40 @@ export function gerarPdfFaturaRepro({ fatura, mesNome, empresa = {}, vetsExterno
       y += 2;
     }
 
+    // Aluguel de receptora (a receptora é de outro proprietário: só a doadora)
+    if (alugueisLinhas.length > 0) {
+      section('Aluguel de receptora');
+      alugueisLinhas.forEach(l => {
+        row(`Aluguel de receptora — ${l.doadoraNome || 'doadora'}`, `${fmtData(l.data)} · DG45+`, BRL(l.valor));
+      });
+      y += 2;
+    }
+
+    // Assessoria clínica
+    if (assessoriasLinhas.length > 0) {
+      section('Assessoria clínica');
+      assessoriasLinhas.forEach(l => {
+        const vets = (l.vetsParticipantes || []).map(id => vetNome(id).split(' ')[0]).join(', ');
+        const sub = [fmtData(l.data), vets || null].filter(Boolean).join(' · ');
+        row(l.descricao || 'Assessoria', sub, BRL(l.valor));
+      });
+      y += 2;
+    }
+
+    // Registro genealógico (inspeção ABCCH)
+    if (inspecoesLinhas.length > 0) {
+      section('Registro genealógico');
+      inspecoesLinhas.forEach(l => {
+        const sub = [
+          fmtData(l.data),
+          l.localNome,
+          l.valorKm > 0 ? `serviço ${BRL(l.valorServico)} + visita ${BRL(l.valorKm)}` : null,
+        ].filter(Boolean).join(' · ');
+        row(`${l.servicoNome || 'Inspeção ABCCH'} — ${l.potroLabel || ''}`, sub, BRL(l.valor));
+      });
+      y += 2;
+    }
+
     // Totais
     setColor(doc, doc.setDrawColor, INK);
     doc.setLineWidth(0.4);
@@ -222,6 +260,9 @@ export function gerarPdfFaturaRepro({ fatura, mesNome, empresa = {}, vetsExterno
     if (procedimentosTotal > 0) totRow('Procedimentos', BRL(procedimentosTotal));
     if (avulsosTotal > 0) totRow('Serviços avulsos', BRL(avulsosTotal));
     if (resultadosTotal > 0) totRow('Resultado repro', BRL(resultadosTotal));
+    if (alugueisTotal > 0) totRow('Aluguel de receptora', BRL(alugueisTotal));
+    if (assessoriasTotal > 0) totRow('Assessoria clínica', BRL(assessoriasTotal));
+    if (inspecoesTotal > 0) totRow('Registro genealógico', BRL(inspecoesTotal));
 
     y += 1.5;
     setColor(doc, doc.setDrawColor, INK);
