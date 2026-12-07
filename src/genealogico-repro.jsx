@@ -1,6 +1,8 @@
 // Processos de Registro Genealógico (ABCCH) — Epona Repro Team.
 //
-// Lista de potros em formação, do DG45+ até o registro final.
+// Lista de potros em formação, do DG45+ até o registro final, agrupada em
+// acordeão pela próxima pendência do checklist (ver ETAPAS_GENEALOGICO); os
+// concluídos ficam numa área à parte, no fim.
 // Cada processo = 1 potro. Pode ser:
 //  - Criado automaticamente quando DG45+ marcado em CE/Inovulação/IA prenhez
 //  - Criado manualmente (ex: inspetor registrando potro de terceiros)
@@ -23,6 +25,8 @@ const fmtDataBr = (iso) => {
   const [y, m, d] = String(iso).slice(0, 10).split('-');
   return `${d}/${m}/${y}`;
 };
+// Busca sem diferença de acento e maiúscula ("faisca" acha "Faísca").
+const semAcento = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 const inputStyle = {
   width: '100%', boxSizing: 'border-box', padding: '10px 12px', borderRadius: 10,
@@ -71,8 +75,8 @@ function FormField({ label, children }) {
 
 // Ordem da lista: data de nascimento do potro; quem ainda não nasceu entra
 // pela previsão de nascimento (cobertura + 330 dias, a mesma conta do
-// previsaoParto da tela de Gestação). Mais recentes em cima; processo sem
-// data nenhuma vai para o fim.
+// previsaoParto da tela de Gestação). Processo sem data nenhuma vai para o
+// fim.
 const DIAS_GESTACAO = 330;
 // Embrião vai para a receptora com uns 8 dias: sem a data da IA, a da TE
 // menos 8 dias faz as vezes da cobertura.
@@ -91,12 +95,51 @@ export function nascimentoOuPrevisao(g) {
   const data = cobertura ? somarDias(cobertura, DIAS_GESTACAO) : null;
   return { data, prevista: !!data };
 }
-export function ordenarGenealogicos(lista = []) {
+// ordem 'asc': mais antigo em cima (fila de pendências: o mais urgente
+// primeiro). 'desc': mais recente em cima. Empate: ordem de criação.
+export function ordenarGenealogicos(lista = [], ordem = 'desc') {
+  const sinal = ordem === 'asc' ? 1 : -1;
   return lista
     .map(g => ({ g, chave: nascimentoOuPrevisao(g).data || '' }))
-    .sort((a, b) => b.chave.localeCompare(a.chave)
-      || String(b.g.criadoEm || '').localeCompare(String(a.g.criadoEm || '')))
+    .sort((a, b) => {
+      if (!a.chave !== !b.chave) return a.chave ? -1 : 1;
+      return sinal * (a.chave.localeCompare(b.chave)
+        || String(a.g.criadoEm || '').localeCompare(String(b.g.criadoEm || '')));
+    })
     .map(x => x.g);
+}
+
+// Organização por pendência: cada processo fica na etapa do primeiro item
+// do checklist que ainda falta, na ordem do processo da ABCCH. Lançou o
+// item, o processo passa para a etapa seguinte. Sem nada faltando (ou com
+// status Concluído), vai para os concluídos.
+export const ETAPAS_GENEALOGICO = [
+  { id: 'cobricao', titulo: 'Comunicado de cobrição', descricao: 'Prenhez confirmada, falta o comunicado',
+    falta: g => !g.comunicadoCobricaoFeito },
+  { id: 'nascimento', titulo: 'Nascimento do potro', descricao: 'Aguardando o nascimento (data e sexo)',
+    falta: g => !(g.nascimentoData && g.nascimentoSexo) },
+  { id: 'comunicadoNascimento', titulo: 'Comunicado de nascimento', descricao: 'Potro nascido, falta o comunicado',
+    falta: g => !g.comunicadoNascimentoFeito },
+  { id: 'preRegistro', titulo: 'Pré-registro', descricao: 'Falta anexar o PDF do pré-registro',
+    falta: g => !g.preRegistroUrl },
+  { id: 'inspecao', titulo: 'Inspeção genealógica', descricao: 'Pronto para a inspeção',
+    falta: g => !g.inspecaoFeita },
+];
+export function etapaDoGenealogico(g) {
+  if (g?.status === 'concluido') return 'concluido';
+  const etapa = ETAPAS_GENEALOGICO.find(e => e.falta(g || {}));
+  return etapa ? etapa.id : 'concluido';
+}
+// { cobricao: [...], nascimento: [...], …, concluido: [...] }. Nas
+// pendências o mais urgente fica em cima (cobertura mais antiga, próximo a
+// nascer, nascido há mais tempo); nos concluídos, o mais recente.
+export function agruparGenealogicos(lista = []) {
+  const grupos = Object.fromEntries([...ETAPAS_GENEALOGICO.map(e => e.id), 'concluido'].map(id => [id, []]));
+  lista.forEach(g => grupos[etapaDoGenealogico(g)].push(g));
+  Object.keys(grupos).forEach(id => {
+    grupos[id] = ordenarGenealogicos(grupos[id], id === 'concluido' ? 'desc' : 'asc');
+  });
+  return grupos;
 }
 
 // Progresso: quantos itens do checklist estão feitos (0 a 6).
@@ -118,57 +161,49 @@ export function ReproGenealogico({
   genealogicosRepro = [], propRepro = [], currentUser,
   addGenealogicoRepro, updateGenealogicoRepro, deleteGenealogicoRepro,
 }) {
-  const [filtro, setFiltro] = useState('ativos'); // 'ativos' | 'concluidos' | 'todos'
   const [busca, setBusca] = useState('');
+  // Acordeão: etapas abertas (começam todas fechadas). Durante a busca as
+  // etapas com resultado abrem sozinhas; `fechadosNaBusca` guarda as que a
+  // pessoa fechou nessa busca.
+  const [abertos, setAbertos] = useState(() => new Set());
+  const [fechadosNaBusca, setFechadosNaBusca] = useState(() => new Set());
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState(null);
 
-  const lista = useMemo(() => {
-    const base = ordenarGenealogicos(genealogicosRepro);
-    const porStatus = filtro === 'todos' ? base
-      : filtro === 'concluidos' ? base.filter(g => g.status === 'concluido')
-      : base.filter(g => g.status !== 'concluido');
-    if (!busca.trim()) return porStatus;
-    const t = busca.toLowerCase();
-    return porStatus.filter(g =>
-      (g.garanhaoNome || '').toLowerCase().includes(t)
-      || (g.eguaDoadoraNome || '').toLowerCase().includes(t)
-      || (g.proprietarioNome || '').toLowerCase().includes(t)
-      || (g.receptoraNome || '').toLowerCase().includes(t)
-    );
-  }, [genealogicosRepro, filtro, busca]);
+  const buscando = !!busca.trim();
+  const grupos = useMemo(() => {
+    const t = semAcento(busca.trim());
+    const lista = !t ? genealogicosRepro : genealogicosRepro.filter(g =>
+      [g.nomePotro, g.garanhaoNome, g.eguaDoadoraNome, g.proprietarioNome, g.receptoraNome]
+        .some(v => semAcento(v).includes(t)));
+    return agruparGenealogicos(lista);
+  }, [genealogicosRepro, busca]);
+  const encontrados = Object.values(grupos).reduce((s, l) => s + l.length, 0);
 
-  const contadores = useMemo(() => ({
-    ativos: genealogicosRepro.filter(g => g.status !== 'concluido').length,
-    concluidos: genealogicosRepro.filter(g => g.status === 'concluido').length,
-  }), [genealogicosRepro]);
+  const estaAberto = (id) => (buscando ? !fechadosNaBusca.has(id) : abertos.has(id));
+  const alternar = (id) => {
+    const trocar = (prev) => {
+      const s = new Set(prev);
+      if (s.has(id)) s.delete(id); else s.add(id);
+      return s;
+    };
+    if (buscando) setFechadosNaBusca(trocar); else setAbertos(trocar);
+  };
 
   const abrirNovo = () => { setEditId(null); setShowForm(true); };
   const abrirEditar = (id) => { setEditId(id); setShowForm(true); };
   const editReg = editId ? genealogicosRepro.find(g => g.id === editId) : null;
 
+  const vazio = (texto) => (
+    <div style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--ink-3)', fontSize: 13 }}>{texto}</div>
+  );
+
   return (
     <div style={{ paddingBottom: 60 }}>
-      <div style={{
-        display: 'flex', borderBottom: '1px solid var(--line)', background: 'var(--bg)',
-      }}>
-        {[
-          ['ativos', `Em andamento (${contadores.ativos})`],
-          ['concluidos', `Concluídos (${contadores.concluidos})`],
-          ['todos', 'Todos'],
-        ].map(([id, lbl]) => (
-          <button key={id} onClick={() => setFiltro(id)} style={{
-            flex: 1, padding: '10px 4px', border: 'none', background: 'none',
-            borderBottom: `2px solid ${filtro === id ? CORES_TAB_ATIVA : 'transparent'}`,
-            color: filtro === id ? CORES_TAB_ATIVA : 'var(--ink-3)',
-            fontSize: 11, fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--sans)',
-          }}>{lbl}</button>
-        ))}
-      </div>
-
-      <div style={{ padding: '12px 20px 0', display: 'flex', gap: 8, alignItems: 'center' }}>
-        <input value={busca} onChange={e => setBusca(e.target.value)} placeholder="Buscar por garanhão, égua, proprietário…" style={{ ...inputStyle, flex: 1 }} />
-        <button onClick={abrirNovo} style={{
+      <div style={{ padding: '2px 20px 0', display: 'flex', gap: 8, alignItems: 'center' }}>
+        <input value={busca} onChange={e => { setBusca(e.target.value); setFechadosNaBusca(new Set()); }}
+          placeholder="Buscar por potro, garanhão, égua, proprietário…" style={{ ...inputStyle, flex: 1 }} />
+        <button onClick={abrirNovo} aria-label="Novo processo" style={{
           width: 44, height: 44, borderRadius: 12, background: CORES_TAB_ATIVA,
           border: 'none', cursor: 'pointer', color: '#fff',
           display: 'grid', placeItems: 'center',
@@ -177,16 +212,27 @@ export function ReproGenealogico({
         </button>
       </div>
 
-
       <div style={{ padding: '14px 20px 0' }}>
-        {lista.length === 0 && (
-          <div style={{ textAlign: 'center', padding: '40px 20px', color: 'var(--ink-3)', fontSize: 13 }}>
-            {busca ? 'Nenhum processo encontrado.' :
-              filtro === 'concluidos' ? 'Nenhum processo concluído ainda.' :
-              'Nenhum processo em andamento. Processos são criados automaticamente quando um embrião é confirmado no DG45+.'}
-          </div>
-        )}
-        {lista.map(g => <CardGenealogico key={g.id} g={g} onAbrir={() => abrirEditar(g.id)} />)}
+        {genealogicosRepro.length === 0
+          ? vazio('Nenhum processo ainda. Processos são criados automaticamente quando um embrião é confirmado no DG45+.')
+          : buscando && encontrados === 0
+            ? vazio('Nenhum processo encontrado.')
+            : (
+              <>
+                {ETAPAS_GENEALOGICO.filter(e => !buscando || grupos[e.id].length > 0).map(e => (
+                  <GrupoGenealogico key={e.id} titulo={e.titulo} descricao={e.descricao} itens={grupos[e.id]}
+                    aberto={estaAberto(e.id)} onAlternar={() => alternar(e.id)} onAbrir={abrirEditar} />
+                ))}
+                {(!buscando || grupos.concluido.length > 0) && (
+                  // Concluídos: área à parte, depois das pendências.
+                  <div style={{ marginTop: 8, paddingTop: 16, borderTop: '1px dashed var(--line)' }}>
+                    <GrupoGenealogico concluidos titulo="Concluídos" descricao="Processos encerrados, mais recentes em cima"
+                      itens={grupos.concluido} aberto={estaAberto('concluido')}
+                      onAlternar={() => alternar('concluido')} onAbrir={abrirEditar} />
+                  </div>
+                )}
+              </>
+            )}
       </div>
 
       {showForm && (
@@ -212,6 +258,47 @@ export function ReproGenealogico({
   );
 }
 
+// Uma etapa do acordeão: cabeçalho com nome, o que falta e quantos
+// processos estão nela; aberto, mostra os cartões.
+function GrupoGenealogico({ titulo, descricao, itens, aberto, onAlternar, onAbrir, concluidos = false }) {
+  const vazio = itens.length === 0;
+  const expandido = aberto && !vazio;
+  const cor = concluidos ? '#15803d' : CORES_TAB_ATIVA;
+  return (
+    <div style={{
+      background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14,
+      borderLeft: `4px solid ${vazio ? 'var(--line)' : cor}`,
+      marginBottom: 10, overflow: 'hidden',
+    }}>
+      <button type="button" onClick={onAlternar} disabled={vazio} aria-expanded={expandido} style={{
+        width: '100%', display: 'flex', alignItems: 'center', gap: 10, padding: '12px 14px',
+        background: expandido ? (concluidos ? '#f0fdf4' : '#faf5ff') : 'none', border: 'none',
+        cursor: vazio ? 'default' : 'pointer', textAlign: 'left', fontFamily: 'var(--sans)',
+      }}>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ fontSize: 14, fontWeight: 700, color: vazio ? 'var(--ink-3)' : 'var(--ink)' }}>{titulo}</div>
+          <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: 2 }}>{descricao}</div>
+        </div>
+        <span style={{
+          minWidth: 28, padding: '2px 8px', borderRadius: 999, textAlign: 'center', boxSizing: 'border-box',
+          fontSize: 12, fontWeight: 700, flexShrink: 0,
+          background: vazio ? 'var(--soft)' : (concluidos ? '#dcfce7' : '#f5e8ff'),
+          color: vazio ? 'var(--ink-3)' : cor,
+        }}>{itens.length}</span>
+        {vazio ? <span style={{ width: 16, flexShrink: 0 }} /> : (
+          <Icon name="chevron-down" size={16} color="var(--ink-3)"
+            style={{ flexShrink: 0, transform: expandido ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }} />
+        )}
+      </button>
+      {expandido && (
+        <div style={{ padding: '10px 10px 0' }}>
+          {itens.map(g => <CardGenealogico key={g.id} g={g} onAbrir={() => onAbrir(g.id)} />)}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function CardGenealogico({ g, onAbrir }) {
   const prog = calcularProgresso(g);
   const concluido = g.status === 'concluido' || prog.pct === 100;
@@ -224,10 +311,10 @@ function CardGenealogico({ g, onAbrir }) {
   return (
     <button onClick={onAbrir} style={{
       width: '100%', textAlign: 'left',
-      background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14,
-      padding: '14px 16px', marginBottom: 10, cursor: 'pointer', color: 'var(--ink)',
+      // Fica dentro do cartão da etapa: fundo da página para destacar.
+      background: 'var(--bg)', border: '1px solid var(--line)', borderRadius: 12,
+      padding: '12px 14px', marginBottom: 10, cursor: 'pointer', color: 'var(--ink)',
       fontFamily: 'var(--sans)',
-      opacity: concluido ? 0.75 : 1,
     }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}>
         <div style={{ flex: 1, minWidth: 0 }}>
@@ -274,6 +361,12 @@ function CardGenealogico({ g, onAbrir }) {
           }}>Concluído</span>
         )}
       </div>
+      {g.inspecaoAgendadaData && !g.inspecaoFeita && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11, fontWeight: 600, color: CORES_TAB_ATIVA, marginTop: 4 }}>
+          <Icon name="calendar" size={11} color={CORES_TAB_ATIVA} />
+          Inspeção agendada: {fmtDataBr(g.inspecaoAgendadaData)}
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 4, marginTop: 10, flexWrap: 'wrap' }}>
         <ChipItem label="Cobrição" done={g.comunicadoCobricaoFeito} />
         <ChipItem label="Nascimento" done={g.nascimentoData && g.nascimentoSexo} />
