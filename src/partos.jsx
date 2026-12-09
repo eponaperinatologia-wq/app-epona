@@ -389,9 +389,12 @@ export function PartoDetalheScreen({ id, setScreen, partos, updateParto, deleteP
     if (egua) {
       const histAll = egua.historicoGestacional || [];
       // Tenta encontrar pelo potroId, depois pelo dataParto, depois pega o último
+      // O último recurso é o item mais recente que seja de PARTO: aborto e
+      // natimorto também vão para o histórico, e restaurar a gestação de um
+      // deles ao desfazer um parto seria restaurar a gestação errada.
       const hist = histAll.find(h => h.potroId === pt.potroId)
         || histAll.find(h => h.dataParto === pt.data)
-        || histAll[histAll.length - 1];
+        || [...histAll].reverse().find(h => !h.desfecho);
       const novoHist = hist ? histAll.filter(h => h !== hist) : histAll;
 
       // Restaura gestacao completa (com acompanhamento) se disponível, senão reconstrói do básico

@@ -3,6 +3,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { Icon } from './icons';
 import { norm, addDescartaveis } from './data';
 import { TopBar } from './screens';
+import { DESFECHOS, temGestacaoAtiva, validarDesfecho, encerrarGestacao, podeDesfazer, desfazerDesfecho, diffDias, hojeIso } from './utils/desfechoGestacao';
 import { calcAgendaVac, calcAgendaVerm } from './veterinaria';
 import { gerarPdfGestacaoDoElemento, nomePdfGestacao } from './utils/pdfGestacao';
 
@@ -1103,7 +1104,6 @@ function GestacaoTab({ c, updateCavalo, mes, partos = [], cavalos = [], setScree
   const [dataCobricao, setDataCobricao] = useState(g.dataCobricao || '');
   const [pai, setPai] = useState(g.pai || '');
   const [saved, setSaved] = useState(false);
-  const [histExpandido, setHistExpandido] = useState(null); // index do card aberto
   // Sem updateCavalo → tela é read-only (proprietário só visualiza).
   const readOnly = !updateCavalo;
 
@@ -1232,59 +1232,176 @@ function GestacaoTab({ c, updateCavalo, mes, partos = [], cavalos = [], setScree
         </button>
       )}
 
-      {/* Histórico gestacional — cada card expande com acompanhamento + parto.
-          Fica fora do PDF: é controle veterinário interno. */}
-      {!modoPdf && c.historicoGestacional?.length > 0 && (
-        <div style={{ marginBottom:14 }}>
-          <div style={{ fontSize:11, fontWeight:700, color:'var(--ink-3)', textTransform:'uppercase', letterSpacing:'0.07em', marginBottom:8 }}>Histórico gestacional</div>
-          {c.historicoGestacional.map((h, i) => {
-            const aberto = histExpandido === i;
-            const potroExistente = h.potroId ? cavalos.find(cv => cv.id === h.potroId) : null;
-            const partoRel = partos.find(pt => (h.potroId && pt.potroId === h.potroId) || (pt.eguaId === c.id && pt.data === h.dataParto));
-            return (
-              <div key={i} style={{ background:'var(--card)', border:`1px solid ${aberto ? 'var(--accent)' : 'var(--line)'}`, borderRadius:12, marginBottom:8, overflow:'hidden' }}>
-                <button
-                  onClick={() => setHistExpandido(aberto ? null : i)}
-                  style={{
-                    width:'100%', background: aberto ? 'var(--accent-soft)' : 'transparent',
-                    border:'none', padding:'12px 14px', cursor:'pointer', textAlign:'left',
-                    display:'flex', alignItems:'center', gap:10, fontFamily:'var(--sans)',
-                  }}
-                >
-                  <div style={{ flex:1, minWidth:0 }}>
-                    <div style={{ fontSize:13, fontWeight:600, color:'var(--ink)' }}>
-                      Gestação {i+1} · Cobrição {fmtDate(h.dataCobricao)}
-                    </div>
-                    <div style={{ fontSize:12, color:'var(--ink-3)', marginTop:3 }}>
-                      {h.dataParto ? `Parto ${fmtDate(h.dataParto)}` : `Previsão ${fmtDate(h.dataPrevisao)}`}
-                      {h.pai ? ` · Pai: ${h.pai}` : ''}
-                      {h.sexagem ? ` · ${SEXAGEM_OPTIONS.find(o=>o.value===h.sexagem)?.label}` : ''}
-                      {potroExistente ? ` · Potro: ${potroExistente.nome}` : ''}
-                    </div>
-                  </div>
-                  <Icon name={aberto ? 'chevron-down' : 'chevron-right'} size={14} color="var(--ink-3)" />
-                </button>
-                {aberto && (
-                  <HistoricoGestacaoDetalhe
-                    entry={h}
-                    potroExistente={potroExistente}
-                    partoRel={partoRel}
-                    setScreen={setScreen}
-                    setSelected={setSelected}
-                  />
-                )}
-              </div>
-            );
-          })}
-        </div>
+      {/* Histórico gestacional — partos, abortos e natimortos. Fica fora
+          do PDF: é controle veterinário interno. */}
+      {!modoPdf && (
+        <HistoricoGestacional c={c} partos={partos} cavalos={cavalos} setScreen={setScreen} setSelected={setSelected} updateCavalo={updateCavalo} />
+      )}
+
+      {/* Encerrar sem parto: discreto de propósito, é exceção. */}
+      {!modoPdf && !readOnly && temGestacaoAtiva(c) && (
+        <EncerrarGestacao c={c} updateCavalo={updateCavalo} aoEncerrar={() => setScreen && setScreen('partos')} />
       )}
     </div>
   );
 }
 
+// ── Histórico gestacional (partos, abortos e natimortos) ──────────
+// Usado na aba Gestação da égua gestante e na ficha do cavalo: depois de
+// um aborto a égua sai da lista de gestantes, e é na ficha que o registro
+// continua visível.
+export function HistoricoGestacional({ c, partos = [], cavalos = [], setScreen, setSelected, updateCavalo }) {
+  const [histExpandido, setHistExpandido] = useState(null); // index do card aberto
+  const hist = c?.historicoGestacional || [];
+  if (!hist.length) return null;
+
+  const desfazer = (i) => {
+    const patch = desfazerDesfecho(c, i);
+    if (!patch || !updateCavalo) return;
+    const tipo = (DESFECHOS[hist[i].desfecho]?.label || '').toLowerCase();
+    if (!window.confirm(`Desfazer o registro de ${tipo}? A gestação de ${c.nome} volta a ficar em andamento, com o acompanhamento que tinha.`)) return;
+    updateCavalo(c.id, patch);
+    setHistExpandido(null);
+  };
+  const motivoSemDesfazer = (i) => {
+    if (!updateCavalo || !DESFECHOS[hist[i]?.desfecho] || podeDesfazer(c, i)) return null;
+    if (temGestacaoAtiva(c)) return 'Para desfazer este registro, a égua não pode estar com outra gestação em andamento.';
+    return 'Só o registro mais recente do histórico pode ser desfeito.';
+  };
+
+  return (
+    <div style={{ marginBottom:14 }}>
+      <div style={{ fontSize:11, fontWeight:700, color:'var(--ink-3)', textTransform:'uppercase', letterSpacing:'0.07em', marginBottom:8 }}>Histórico gestacional</div>
+      {hist.map((h, i) => {
+        const aberto = histExpandido === i;
+        const desf = DESFECHOS[h.desfecho];
+        const potroExistente = h.potroId ? cavalos.find(cv => cv.id === h.potroId) : null;
+        const partoRel = desf ? null : partos.find(pt => (h.potroId && pt.potroId === h.potroId) || (pt.eguaId === c.id && pt.data === h.dataParto));
+        return (
+          <div key={i} style={{ background:'var(--card)', border:`1px solid ${aberto ? 'var(--accent)' : 'var(--line)'}`, borderRadius:12, marginBottom:8, overflow:'hidden' }}>
+            <button
+              onClick={() => setHistExpandido(aberto ? null : i)}
+              style={{
+                width:'100%', background: aberto ? 'var(--accent-soft)' : 'transparent',
+                border:'none', padding:'12px 14px', cursor:'pointer', textAlign:'left',
+                display:'flex', alignItems:'center', gap:10, fontFamily:'var(--sans)',
+              }}
+            >
+              <div style={{ flex:1, minWidth:0 }}>
+                <div style={{ fontSize:13, fontWeight:600, color:'var(--ink)', display:'flex', alignItems:'center', gap:6, flexWrap:'wrap' }}>
+                  <span>Gestação {i+1} · Cobrição {fmtDate(h.dataCobricao)}</span>
+                  {desf && <span style={{ fontSize:10, fontWeight:700, padding:'2px 7px', borderRadius:6, background:desf.fundo, color:desf.cor }}>{desf.label}</span>}
+                </div>
+                <div style={{ fontSize:12, color:'var(--ink-3)', marginTop:3 }}>
+                  {desf
+                    ? `${desf.label} em ${fmtDate(h.dataDesfecho)}${h.diasGestacao != null ? ` · ${h.diasGestacao} dias de gestação` : ''}`
+                    : (h.dataParto ? `Parto ${fmtDate(h.dataParto)}` : `Previsão ${fmtDate(h.dataPrevisao)}`)}
+                  {h.pai ? ` · Pai: ${h.pai}` : ''}
+                  {h.sexagem ? ` · ${SEXAGEM_OPTIONS.find(o=>o.value===h.sexagem)?.label}` : ''}
+                  {potroExistente ? ` · Potro: ${potroExistente.nome}` : ''}
+                </div>
+              </div>
+              <Icon name={aberto ? 'chevron-down' : 'chevron-right'} size={14} color="var(--ink-3)" />
+            </button>
+            {aberto && (
+              <HistoricoGestacaoDetalhe
+                entry={h}
+                potroExistente={potroExistente}
+                partoRel={partoRel}
+                setScreen={setScreen}
+                setSelected={setSelected}
+                podeDesfazer={!!updateCavalo && podeDesfazer(c, i)}
+                motivoSemDesfazer={motivoSemDesfazer(i)}
+                onDesfazer={() => desfazer(i)}
+              />
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+// ── Encerrar gestação sem parto: aborto ou natimorto ──────────────
+// Discreto (uma linha de texto no fim da aba) porque é exceção. Abre uma
+// folha com data, suspeita, diagnóstico e observações; ao confirmar, a
+// gestação vai para o histórico e a égua sai da lista de gestantes.
+const campoTexto = {
+  width:'100%', boxSizing:'border-box', padding:'10px 12px', borderRadius:10,
+  border:'1px solid var(--line)', background:'var(--bg)', color:'var(--ink)',
+  fontSize:15, fontFamily:'var(--sans)', outline:'none',
+};
+function EncerrarGestacao({ c, updateCavalo, aoEncerrar }) {
+  const hoje = hojeIso();
+  const [tipo, setTipo] = useState(null); // null | 'aborto' | 'natimorto'
+  const [data, setData] = useState(hoje);
+  const [suspeita, setSuspeita] = useState('');
+  const [diagnostico, setDiagnostico] = useState('');
+  const [observacoes, setObservacoes] = useState('');
+
+  const abrir = (t) => { setTipo(t); setData(hojeIso()); setSuspeita(''); setDiagnostico(''); setObservacoes(''); };
+  const fechar = () => setTipo(null);
+  const erro = tipo ? validarDesfecho(c, { tipo, data }, hoje) : null;
+  const cob = c.gestacao?.dataCobricao;
+  const dias = cob ? diffDias(cob, data) : null;
+  const confirmar = () => {
+    if (!tipo || erro) return;
+    updateCavalo(c.id, encerrarGestacao(c, { tipo, data, suspeita, diagnostico, observacoes }, { hoje }));
+    setTipo(null);
+    if (aoEncerrar) aoEncerrar();
+  };
+  const linkStyle = { background:'none', border:'none', padding:0, color:'var(--ink-2)', textDecoration:'underline', fontSize:12, cursor:'pointer', fontFamily:'var(--sans)' };
+  const rotulo = { fontSize:11, fontWeight:700, color:'var(--ink-3)', textTransform:'uppercase', letterSpacing:'0.06em', margin:'12px 0 5px' };
+
+  return (
+    <>
+      <div style={{ textAlign:'center', fontSize:12, color:'var(--ink-3)', padding:'6px 0 14px' }}>
+        Gestação interrompida?{' '}
+        <button onClick={() => abrir('aborto')} style={linkStyle}>Registrar aborto</button>
+        {' · '}
+        <button onClick={() => abrir('natimorto')} style={linkStyle}>Registrar natimorto</button>
+      </div>
+
+      {tipo && (
+        <div onClick={fechar} style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.45)', zIndex:1000, display:'flex', alignItems:'flex-end', justifyContent:'center' }}>
+          <div role="dialog" aria-label={`Registrar ${DESFECHOS[tipo].label.toLowerCase()}`} onClick={e => e.stopPropagation()} style={{ background:'var(--card)', width:'100%', maxWidth:520, maxHeight:'90vh', overflowY:'auto', borderRadius:'16px 16px 0 0', padding:'18px 18px 24px', boxSizing:'border-box' }}>
+            <div style={{ fontSize:17, fontWeight:700, color:'var(--ink)' }}>Registrar {DESFECHOS[tipo].label.toLowerCase()} · {c.nome}</div>
+            <div style={{ fontSize:12, color:'var(--ink-3)', marginTop:6, lineHeight:1.45 }}>
+              Encerra a gestação desta égua e guarda o registro no histórico gestacional, com o acompanhamento feito até aqui. Se for lançado por engano, dá para desfazer pelo histórico.
+            </div>
+
+            <div style={rotulo}>{DESFECHOS[tipo].labelData}</div>
+            <input type="date" value={data} max={hoje} min={cob || undefined} onChange={e => setData(e.target.value)} style={campoTexto} />
+            {dias != null && dias >= 0 && <div style={{ fontSize:11, color:'var(--ink-3)', marginTop:4 }}>{dias} dias de gestação</div>}
+
+            <div style={rotulo}>Suspeita</div>
+            <textarea value={suspeita} onChange={e => setSuspeita(e.target.value)} rows={2} placeholder="Ex.: placentite, torção de cordão…" style={{ ...campoTexto, resize:'vertical' }} />
+
+            <div style={rotulo}>Diagnóstico</div>
+            <textarea value={diagnostico} onChange={e => setDiagnostico(e.target.value)} rows={2} placeholder="Resultado de exame ou necropsia, se houver" style={{ ...campoTexto, resize:'vertical' }} />
+
+            <div style={rotulo}>Observações</div>
+            <textarea value={observacoes} onChange={e => setObservacoes(e.target.value)} rows={3} style={{ ...campoTexto, resize:'vertical' }} />
+
+            {erro && <div style={{ fontSize:12, color:'#b91c1c', marginTop:10 }}>{erro}</div>}
+
+            <div style={{ display:'flex', gap:10, marginTop:18 }}>
+              <button onClick={fechar} style={{ flex:1, padding:'12px', borderRadius:12, border:'1px solid var(--line)', background:'var(--card)', color:'var(--ink-2)', fontSize:14, fontWeight:600, cursor:'pointer', fontFamily:'var(--sans)' }}>Cancelar</button>
+              <button onClick={confirmar} disabled={!!erro} style={{ flex:1, padding:'12px', borderRadius:12, border:'none', background: erro ? 'var(--line)' : '#991b1b', color: erro ? 'var(--ink-3)' : '#fff', fontSize:14, fontWeight:700, cursor: erro ? 'default' : 'pointer', fontFamily:'var(--sans)' }}>
+                Encerrar gestação
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 // ── Detalhe expansível de um item do histórico gestacional ──────
 // Mostra acompanhamento mês a mês (read-only) + link pro parto associado.
-function HistoricoGestacaoDetalhe({ entry, potroExistente, partoRel, setScreen, setSelected }) {
+function HistoricoGestacaoDetalhe({ entry, potroExistente, partoRel, setScreen, setSelected, podeDesfazer: permiteDesfazer = false, motivoSemDesfazer = null, onDesfazer }) {
+  const desf = DESFECHOS[entry?.desfecho];
   const gc = entry?.gestacaoCompleta || {};
   const acomp = gc.acompanhamento || {};
   const mesesComDados = Object.keys(acomp)
@@ -1307,11 +1424,31 @@ function HistoricoGestacaoDetalhe({ entry, potroExistente, partoRel, setScreen, 
       <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:10, padding:'12px 0', borderBottom:'1px solid var(--line)' }}>
         <ResumoItem label="Cobrição" valor={fmtDate(entry.dataCobricao)} />
         <ResumoItem label="Previsão" valor={fmtDate(entry.dataPrevisao)} />
-        <ResumoItem label="Data do parto" valor={entry.dataParto ? fmtDate(entry.dataParto) : '—'} />
+        {desf
+          ? <ResumoItem label={desf.labelData} valor={fmtDate(entry.dataDesfecho)} />
+          : <ResumoItem label="Data do parto" valor={entry.dataParto ? fmtDate(entry.dataParto) : '—'} />}
+        {desf && entry.diasGestacao != null && <ResumoItem label="Dias de gestação" valor={`${entry.diasGestacao} dias`} />}
         <ResumoItem label="Pai" valor={entry.pai || '—'} />
         {gc.mae && <ResumoItem label="Mãe biológica" valor={gc.mae} />}
         {entry.sexagem && <ResumoItem label="Sexagem" valor={SEXAGEM_OPTIONS.find(o=>o.value===entry.sexagem)?.label || entry.sexagem} />}
       </div>
+
+      {/* Aborto / natimorto: suspeita, diagnóstico e observações */}
+      {desf && (
+        <div style={{ padding:'12px 0', borderBottom:'1px solid var(--line)' }}>
+          {[['Suspeita', entry.suspeita], ['Diagnóstico', entry.diagnostico], ['Observações', entry.observacoes]]
+            .filter(([, v]) => v)
+            .map(([k, v]) => (
+              <div key={k} style={{ marginBottom:8 }}>
+                <div style={{ fontSize:10, color:'var(--ink-3)', textTransform:'uppercase', letterSpacing:'0.06em', fontWeight:700, marginBottom:2 }}>{k}</div>
+                <div style={{ fontSize:13, color:'var(--ink)', whiteSpace:'pre-wrap' }}>{v}</div>
+              </div>
+            ))}
+          {!entry.suspeita && !entry.diagnostico && !entry.observacoes && (
+            <div style={{ fontSize:12, color:'var(--ink-3)', fontStyle:'italic' }}>Sem suspeita, diagnóstico ou observações registrados.</div>
+          )}
+        </div>
+      )}
 
       {/* Links pro potro e parto */}
       {(potroExistente || partoRel) && (
@@ -1354,6 +1491,17 @@ function HistoricoGestacaoDetalhe({ entry, potroExistente, partoRel, setScreen, 
           ))
         )}
       </div>
+
+      {desf && permiteDesfazer && onDesfazer && (
+        <div style={{ textAlign:'center', paddingTop:12 }}>
+          <button onClick={onDesfazer} style={{ background:'none', border:'none', padding:0, color:'var(--ink-3)', textDecoration:'underline', fontSize:12, cursor:'pointer', fontFamily:'var(--sans)' }}>
+            Desfazer este registro de {desf.label.toLowerCase()}
+          </button>
+        </div>
+      )}
+      {desf && !permiteDesfazer && motivoSemDesfazer && (
+        <div style={{ fontSize:11, color:'var(--ink-3)', textAlign:'center', paddingTop:12 }}>{motivoSemDesfazer}</div>
+      )}
     </div>
   );
 }
