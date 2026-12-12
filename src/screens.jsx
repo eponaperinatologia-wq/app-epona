@@ -5,6 +5,9 @@ import { getEmpresa, saveEmpresa, isProprietarioProprio, getProprietarioProprioI
 import { gerarPdfFatura, nomePdfFatura } from './utils/pdfFatura';
 import { NOMES_SERVICOS_INTERNOS } from './utils/cobrancasRepro';
 import { kgPorSacoDe } from './utils/pedidoRacao';
+// Import circular com gestacao.jsx (que importa TopBar daqui): seguro porque
+// os dois lados só usam o que importam ao renderizar, nunca no carregamento.
+import { HistoricoGestacional } from './gestacao';
 import { criarCredencialProprietario } from './auth-proprietario';
 import {
   CAVALOS, PROPRIETARIOS, INSUMOS, CATEGORIAS_CAVALO, CATEGORIAS_INSUMOS,
@@ -1547,7 +1550,7 @@ const CavalosScreen = ({ setScreen, setSelected, density, cavalos = CAVALOS, set
 // ─────────────────────────────────────────────────────────────
 // CAVALO DETALHE
 // ─────────────────────────────────────────────────────────────
-const CavaloDetalheScreen = ({ id, setScreen, registros, procedimentos = [], servicos = SERVICOS, setSelected, cavalos = CAVALOS, updateCavalo, deleteCavalo, proprietarios = PROPRIETARIOS, deleteRegistro, updateRegistro, deleteProcedimento, insumos }) => {
+const CavaloDetalheScreen = ({ id, setScreen, registros, procedimentos = [], servicos = SERVICOS, setSelected, cavalos = CAVALOS, updateCavalo, deleteCavalo, proprietarios = PROPRIETARIOS, deleteRegistro, updateRegistro, deleteProcedimento, insumos, partos = [] }) => {
   const c = cavalos.find(cav => cav.id === id) || getCavalo(id);
   const getProprietarioLocal = (id) => proprietarios.find(p => p.id === id);
   const props = (c.proprietarioIds || [c.proprietarioId]).map(id => getProprietarioLocal(id) || { nome: 'Sem proprietário' });
@@ -1636,6 +1639,15 @@ const CavaloDetalheScreen = ({ id, setScreen, registros, procedimentos = [], ser
           {c.obs && <DetailRow label="Observações" value={c.obs} />}
         </div>
       </div>
+
+      {/* Histórico gestacional: partos, abortos e natimortos. Depois de um
+          aborto a égua sai da lista de gestantes — é aqui que o registro
+          continua visível (e pode ser desfeito, se foi engano). */}
+      {(c.historicoGestacional || []).length > 0 && (
+        <div style={{ padding: '20px 20px 0' }}>
+          <HistoricoGestacional c={c} partos={partos} cavalos={cavalos} setScreen={setScreen} setSelected={setSelected} updateCavalo={updateCavalo} />
+        </div>
+      )}
 
       {/* Plano nutricional */}
       <div style={{ padding: '20px 20px 0' }}>

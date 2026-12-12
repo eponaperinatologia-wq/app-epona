@@ -472,6 +472,9 @@ export function ProprietarioApp({
         if (s === 'partos') return setScreen('proprietario-cavalos');
         if (s === 'partoDetalhe') return setScreen('proprietario-parto');
         if (s === 'eguaGestanteDetalhe') return setScreen('proprietario-egua');
+        // "Ver potro" no histórico gestacional: a tela do proprietário confere
+        // se o potro é dele (senão mostra Não autorizado).
+        if (s === 'cavaloDetalhe') return setScreen('proprietario-cavalo');
         setScreen(s);
       };
       if (isEguaGestante) {
