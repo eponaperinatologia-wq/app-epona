@@ -13,6 +13,8 @@
 //   3. Procedimentos IA/TE — 1 linha por registro, com o preço do
 //      serviço do catálogo repro (por nome: "IA" ou "TE") como
 //      fallback → serviço com nome contendo "insemin"/"transferência".
+//      Coleta e avaliação de sêmen (garanhões) também entra aqui, com o
+//      preço do serviço do catálogo achado pelo nome.
 //   4. Serviços avulsos — registros do tipo 'servico_avulso' com
 //      valor cobrado no próprio registro.
 //   5. Resultado reprodutivo — cobrado no DG30+. Valor vem de
@@ -38,7 +40,8 @@ export function servicosPadrao(servicos) {
   const n = (s) => norm(s.nome || '').trim();
   const isIa = (s) => /insemina/.test(n(s));
   const isTeEstrito = (s) => /(coleta|transferencia)\s+(de\s+)?embri|^(ce|te)\b|\((ce|te)\)/.test(n(s));
-  const isTeAmplo = (s) => /^coleta\b|^transferencia\b/.test(n(s));
+  // "Coleta e avaliação de sêmen" (garanhão) começa com "coleta" mas não é CE.
+  const isTeAmplo = (s) => /^coleta\b|^transferencia\b/.test(n(s)) && !/semen|seminal/.test(n(s));
   // Variantes "+" e "−" (ou "-") no nome diferenciam coleta positiva × negativa.
   // Descartáveis obrigatórios diferem (CE+ gasta mais material); valor costuma
   // ser o mesmo. teGenerico mantido como fallback pra fluxo antigo com 1 serviço só.
@@ -67,6 +70,30 @@ export function servicoTeParaResultado(servicos, resultado) {
   if (resultado === 'negativo') return p.teNegativo || p.teGenerico || p.te;
   return p.teGenerico || p.teNegativo || p.te;
 }
+// Serviço da Coleta e avaliação de sêmen (garanhões), achado pelo nome:
+// precisa falar de sêmen e de coleta/avaliação ("Congelamento de sêmen" não
+// conta). O nome mais completo ganha; no empate, o do workspace repro.
+export function servicoColetaSemen(servicos = []) {
+  const pontos = (s) => {
+    const n = norm(s.nome || '');
+    if (!/semen|seminal/.test(n)) return 0;
+    return (/coleta/.test(n) ? 2 : 0) + (/avalia/.test(n) ? 1 : 0);
+  };
+  let melhor = null;
+  let melhorPontos = 0;
+  for (const s of servicos) {
+    const p = pontos(s);
+    if (p === 0) continue;
+    const repro = (s.workspaceId || 'haras') === 'repro';
+    const melhorRepro = melhor && (melhor.workspaceId || 'haras') === 'repro';
+    if (p > melhorPontos || (p === melhorPontos && repro && !melhorRepro)) {
+      melhor = s;
+      melhorPontos = p;
+    }
+  }
+  return melhor;
+}
+
 export function precosPadraoServicos(servicos) {
   const p = servicosPadrao(servicos);
   return {
@@ -380,6 +407,7 @@ export function calcFaturaRepro(propId, ref, deps, opts = {}) {
 
   // ── 3) Procedimentos IA/TE (do mês, proprietário atual)
   const procedimentosLinhas = [];
+  const svColetaSemen = servicoColetaSemen(servicos);
   for (const r of regsMesProp) {
     if (r.tipo === 'inseminacao_artificial') {
       procedimentosLinhas.push({
@@ -401,6 +429,14 @@ export function calcFaturaRepro(propId, ref, deps, opts = {}) {
         data: r.data, registroId: r.id, tipo: 'IE', vetId: r.vetId,
         descricao: `Inovulação de Embrião${r.dados?.garanhao ? ' — ' + r.dados.garanhao : ''}`,
         valor: Number(svInov?.valor) || 0,
+      });
+    } else if (r.tipo === 'coleta_semen') {
+      // Garanhão do proprietário. Sem o serviço no catálogo a linha entra
+      // com R$ 0 (aparece na fatura em vez de sumir calada).
+      procedimentosLinhas.push({
+        data: r.data, registroId: r.id, tipo: 'CS', vetId: r.vetId,
+        descricao: svColetaSemen?.nome || 'Coleta e avaliação de sêmen',
+        valor: Number(svColetaSemen?.valor) || 0,
       });
     }
   }
@@ -728,7 +764,9 @@ export function comEguasNaFatura(fatura, { registros = [], cavalos = [] } = {}) 
 
   const procedimentosLinhas = (fatura.procedimentosLinhas || []).map(l => {
     if (l.eguaNome !== undefined) return l;
-    const garanhao = (l.descricao || '').split(' — ')[1] || '';
+    // Na coleta de sêmen o animal do registro já é o garanhão: a linha
+    // fica "Coleta … — Garanhão" (sem "× égua").
+    const garanhao = l.tipo === 'CS' ? '' : ((l.descricao || '').split(' — ')[1] || '');
     if (l.tipo !== 'IE') return { ...l, garanhao, eguaNome: eguaDoRegistro(l) };
     const r = regPorId.get(l.registroId);
     const ce = r?.dados?.ceOrigemId ? regPorId.get(r.dados.ceOrigemId) : null;
@@ -851,7 +889,7 @@ export function dividirFatura(fatura, vetsExternos = []) {
   }
   // Visitas (km) → vet, inclusive a residente
   for (const l of fatura.visitasLinhas) addVet(l.vetId, l.valor);
-  // Procedimentos IA/TE → 70/30
+  // Procedimentos IA/TE/IE e coleta de sêmen → 70/30
   for (const l of fatura.procedimentosLinhas) {
     if (ehResidente(l.vetId)) { acc.epona += l.valor; continue; }
     addVet(l.vetId, l.valor * 0.7);
