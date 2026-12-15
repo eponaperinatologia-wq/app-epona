@@ -6,7 +6,7 @@ import { Icon } from './icons';
 import { norm, formatBRL, CATEGORIAS_INSUMOS, CATEGORIAS_SERVICOS } from './data';
 import { TopBar } from './screens';
 import { trocarSenhaVetExterno } from './auth-vet-externo';
-import { calcFaturaRepro, calcFaturasExternas, dividirFatura, servicosPadrao, servicoTeParaResultado, INICIO_INSUMOS_DO_VET, INICIO_PROCEDIMENTOS_70_30, comEguasNaFatura, comSecoesQueFaltam, textoComEgua } from './utils/faturaRepro';
+import { calcFaturaRepro, calcFaturasExternas, dividirFatura, servicosPadrao, servicoTeParaResultado, servicoColetaSemen, INICIO_INSUMOS_DO_VET, INICIO_PROCEDIMENTOS_70_30, comEguasNaFatura, comSecoesQueFaltam, textoComEgua } from './utils/faturaRepro';
 import { gerarPdfFaturaRepro, nomePdfFaturaRepro } from './utils/pdfFaturaRepro';
 import { sendPush } from './utils/push';
 import { SwitcherContas } from './multiSessionUi';
@@ -145,10 +145,12 @@ function ReproHome({
   const h = new Date().getHours();
   const saudacao = h < 12 ? 'Bom dia' : h < 18 ? 'Boa tarde' : 'Boa noite';
 
+  const qtdGaranhoes = eguasRepro.filter(ehGaranhao).length;
   const stats = [
     { label: 'Locais', value: locaisRepro.length, cadSub: 'locais' },
     { label: 'Proprietários', value: propRepro.length, cadSub: 'proprietarios' },
-    { label: 'Éguas', value: eguasRepro.length, cadSub: 'eguas' },
+    { label: 'Éguas', value: eguasRepro.length - qtdGaranhoes, cadSub: 'eguas' },
+    { label: 'Garanhões', value: qtdGaranhoes, cadSub: 'garanhoes' },
     { label: 'Insumos', value: 0, cadSub: 'insumos', ocultarValor: true },
   ];
   const abrirStat = (s) => {
@@ -269,8 +271,8 @@ function ReproHome({
       </div>
 
       {typeof goCadastros === 'function' && stats.some(s => s.cadSub) && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8, marginBottom: 10 }}>
-          {stats.slice(0, 3).map(s => (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8, marginBottom: 10 }}>
+          {stats.slice(0, 4).map(s => (
             <button key={s.label} onClick={() => abrirStat(s)} style={{
               background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14,
               padding: '12px 10px', textAlign: 'left', color: 'var(--ink)', cursor: 'pointer',
@@ -294,7 +296,7 @@ function ReproHome({
           </div>
           <div style={{ flex: 1 }}>
             <div style={{ fontFamily: 'var(--serif)', fontSize: 15 }}>Cadastros</div>
-            <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>Locais · Proprietários · Éguas · Insumos · Serviços</div>
+            <div style={{ fontSize: 11, color: 'var(--ink-3)' }}>Locais · Proprietários · Éguas · Garanhões · Insumos · Serviços</div>
           </div>
           <span style={{ fontSize: 18, opacity: 0.6 }}>›</span>
         </button>
@@ -2615,6 +2617,15 @@ function ReproProprietarios({ propRepro, locaisRepro, addProprietario, updatePro
 // ao pé", etc — foco em reprodução).
 const CATEGORIAS_REPRO = ['Égua', 'Gestante', 'Doadora', 'Receptora', 'Potro', 'Garanhão', 'Reprodutor', 'Fora do plantel'];
 const PELAGENS_REPRO = ['Tordilho', 'Alazã', 'Castanho', 'Preto', 'Baia', 'Rosilha', 'Palomino', 'Pampa', 'Cremello'];
+// Garanhões têm cadastro próprio (Cadastros → Garanhões). Quem já estava nas
+// Éguas com a categoria Garanhão ou Reprodutor passa a aparecer lá.
+const CATEGORIAS_GARANHAO = ['Garanhão', 'Reprodutor'];
+const CATEGORIAS_EGUA = CATEGORIAS_REPRO.filter(c => !CATEGORIAS_GARANHAO.includes(c));
+const PELAGENS_GARANHAO = ['Tordilho', 'Alazão', 'Castanho', 'Preto', 'Baio', 'Rosilho', 'Palomino', 'Pampa', 'Cremello'];
+const categoriasDoCavalo = (c) => (c?.categorias?.length ? c.categorias : (c?.categoria ? [c.categoria] : []));
+const ehGaranhao = (c) => !!c && categoriasDoCavalo(c).some(x => CATEGORIAS_GARANHAO.includes(x));
+// Tipos de registro que valem para garanhão (o resto é de égua).
+const TIPOS_GARANHAO = ['coleta_semen', 'servico_avulso'];
 
 function ReproEguas({
   eguasRepro, propRepro, locaisRepro,
@@ -2653,7 +2664,7 @@ function ReproEguas({
     if (onFecharFormExterno) onFecharFormExterno();
   };
 
-  const lista = [...eguasRepro]
+  const lista = eguasRepro.filter(e => !ehGaranhao(e))
     .filter(e => filtroCat === 'all' || (e.categorias || [e.categoria]).includes(filtroCat))
     .sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt'))
     .filter(e => {
@@ -2753,7 +2764,7 @@ function ReproEguas({
     fontFamily: 'var(--sans)', outline: 'none',
   };
 
-  const catsFiltroChips = [{ id: 'all', nome: 'Todos', cor: 'var(--ink-2)' }, ...CATEGORIAS_REPRO.map(c => ({ id: c, nome: c, cor: c === 'Gestante' ? '#7c2d8c' : 'var(--ink-2)' }))];
+  const catsFiltroChips = [{ id: 'all', nome: 'Todos', cor: 'var(--ink-2)' }, ...CATEGORIAS_EGUA.map(c => ({ id: c, nome: c, cor: c === 'Gestante' ? '#7c2d8c' : 'var(--ink-2)' }))];
 
   const ehGestanteForm = form.categorias.has('Gestante');
 
@@ -2887,7 +2898,7 @@ function ReproEguas({
 
           <FormField label="Categorias">
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {CATEGORIAS_REPRO.map(cat => {
+              {CATEGORIAS_EGUA.map(cat => {
                 const ativo = form.categorias.has(cat);
                 const isGest = cat === 'Gestante';
                 return (
@@ -2952,6 +2963,250 @@ function ReproEguas({
 }
 
 // ─────────────────────────────────────────────────────────────
+// Garanhões — animais que a equipe atende e dos quais coleta sêmen
+// (não confundir com as palhetas do botijão). Ficam em `cavalos`
+// (workspace repro) com a categoria Garanhão. As coletas são registros
+// do caderno do tipo coleta_semen, cobrados do dono do garanhão.
+// ─────────────────────────────────────────────────────────────
+function ReproGaranhoes({
+  garanhoes = [], propRepro = [], registrosRepro = [],
+  addCavalo, updateCavalo, deleteCavalo,
+  onOpenHistorico, onNovaColeta,
+}) {
+  const [busca, setBusca] = useState('');
+  const [showForm, setShowForm] = useState(false);
+  const [editId, setEditId] = useState(null);
+  const formVazio = { nome: '', pelagem: 'Castanho', proprietarioId: '', nascimento: '', pai: '', mae: '', obs: '' };
+  const [form, setForm] = useState(formVazio);
+  const corColeta = TIPO_META.coleta_semen.cor;
+
+  // Coletas de cada garanhão, a mais recente primeiro.
+  const coletasPorGaranhao = useMemo(() => {
+    const m = new Map();
+    for (const r of (registrosRepro || [])) {
+      if (r.tipo !== 'coleta_semen') continue;
+      if (!m.has(r.eguaId)) m.set(r.eguaId, []);
+      m.get(r.eguaId).push(r);
+    }
+    for (const arr of m.values()) arr.sort((a, b) => (b.data || '').localeCompare(a.data || ''));
+    return m;
+  }, [registrosRepro]);
+
+  const donoDe = (g) => propRepro.find(p => p.id === g.proprietarioId || (g.proprietarioIds || []).includes(p.id));
+  const lista = [...garanhoes]
+    .sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt'))
+    .filter(g => !busca.trim() || norm(`${g.nome || ''} ${donoDe(g)?.nome || ''}`).includes(norm(busca.trim())));
+  const proprietariosOrdenados = [...propRepro].sort((a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt'));
+
+  // Dono não vem pré-escolhido (a coleta é cobrada dele), salvo se só há um.
+  const abrirNovo = () => {
+    setEditId(null);
+    setForm({ ...formVazio, proprietarioId: propRepro.length === 1 ? propRepro[0].id : '' });
+    setShowForm(true);
+  };
+  const abrirEditar = (g) => {
+    setEditId(g.id);
+    setForm({
+      nome: g.nome || '',
+      pelagem: g.pelagem || 'Castanho',
+      proprietarioId: g.proprietarioId || (g.proprietarioIds || [])[0] || '',
+      nascimento: g.nascimento || '',
+      pai: g.pai || '',
+      mae: g.mae || '',
+      obs: g.obs || '',
+    });
+    setShowForm(true);
+  };
+  const fechar = () => { setShowForm(false); setEditId(null); };
+
+  const podeSalvar = !!form.nome.trim() && !!form.proprietarioId;
+  const salvar = () => {
+    if (!podeSalvar) return;
+    const atual = editId ? garanhoes.find(g => g.id === editId) : null;
+    // Mesmo dono de antes: mantém os coproprietários que já estavam.
+    const donosAtuais = atual?.proprietarioIds?.length ? atual.proprietarioIds : (atual?.proprietarioId ? [atual.proprietarioId] : []);
+    const proprietarioIds = donosAtuais.includes(form.proprietarioId) ? donosAtuais : [form.proprietarioId];
+    const payload = {
+      nome: form.nome.trim(),
+      pelagem: form.pelagem,
+      sexo: 'M',
+      categoria: 'Garanhão',
+      // Quem veio das Éguas com "Égua"/"Reprodutor" vira só Garanhão;
+      // "Fora do plantel" continua se estava marcado.
+      categorias: ['Garanhão', ...categoriasDoCavalo(atual).filter(c => c === 'Fora do plantel')],
+      proprietarioId: proprietarioIds[0],
+      proprietarioIds,
+      nascimento: form.nascimento || null,
+      pai: form.pai.trim() || null,
+      mae: form.mae.trim() || null,
+      obs: form.obs.trim() || null,
+      presente: true,
+    };
+    if (editId) updateCavalo(editId, payload);
+    else addCavalo({ ...payload, workspaceId: 'repro' });
+    fechar();
+  };
+  const excluir = () => {
+    const n = (coletasPorGaranhao.get(editId) || []).length;
+    const aviso = n > 0
+      ? `\n\nEle tem ${n} coleta${n > 1 ? 's' : ''} no caderno, que deixa${n > 1 ? 'm' : ''} de aparecer na fatura.`
+      : '';
+    if (window.confirm(`Excluir ${form.nome}?${aviso}`)) {
+      deleteCavalo(editId);
+      fechar();
+    }
+  };
+
+  const inputStyle = {
+    width: '100%', boxSizing: 'border-box', padding: '10px 12px', borderRadius: 10,
+    border: '1px solid var(--line)', background: 'var(--bg)', fontSize: 14, color: 'var(--ink)',
+    fontFamily: 'var(--sans)', outline: 'none',
+  };
+  const botaoIcone = {
+    width: 32, height: 32, borderRadius: 10, border: '1px solid var(--line)', flexShrink: 0,
+    background: 'transparent', display: 'grid', placeItems: 'center', color: 'var(--ink-3)', cursor: 'pointer',
+  };
+  const pelagens = form.pelagem && !PELAGENS_GARANHAO.includes(form.pelagem)
+    ? [form.pelagem, ...PELAGENS_GARANHAO] : PELAGENS_GARANHAO;
+
+  return (
+    <div>
+      <TopBar title="Garanhões" subtitle="Animais atendidos · coleta de sêmen" action={
+        <button onClick={abrirNovo} disabled={propRepro.length === 0} aria-label="Novo garanhão" style={{
+          width: 36, height: 36, borderRadius: 12, background: propRepro.length === 0 ? 'var(--soft)' : CORES_TAB_ATIVA,
+          display: 'grid', placeItems: 'center', border: 'none', cursor: propRepro.length === 0 ? 'default' : 'pointer',
+        }}>
+          <Icon name="plus" size={18} color="#fff" />
+        </button>
+      } />
+      <div style={{ padding: '12px 20px 0' }}>
+        <SearchBar value={busca} onChange={setBusca} placeholder="Buscar garanhão ou proprietário…" />
+      </div>
+      <div style={{ padding: '12px 20px 0' }}>
+        {propRepro.length === 0 && (
+          <div style={{ textAlign: 'center', padding: '30px 20px', color: 'var(--ink-3)', fontSize: 13 }}>
+            Cadastre um proprietário antes de adicionar garanhões.
+          </div>
+        )}
+        {lista.length === 0 && propRepro.length > 0 && (
+          <div style={{ textAlign: 'center', padding: '30px 20px', color: 'var(--ink-3)', fontSize: 13 }}>
+            {busca ? 'Nenhum garanhão encontrado.' : 'Nenhum garanhão cadastrado. Toque em + para cadastrar.'}
+          </div>
+        )}
+        {lista.map(g => {
+          const dono = donoDe(g);
+          const coletas = coletasPorGaranhao.get(g.id) || [];
+          const ultima = coletas[0];
+          const resumo = ultima ? resumoColetaSemen(ultima.dados) : '';
+          const fora = categoriasDoCavalo(g).includes('Fora do plantel');
+          return (
+            <div key={g.id} style={{
+              background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 14,
+              padding: '14px 16px', marginBottom: 8,
+            }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
+                <div style={{
+                  width: 42, height: 42, borderRadius: 12, background: TIPO_META.coleta_semen.bg,
+                  display: 'grid', placeItems: 'center', fontSize: 20, flexShrink: 0,
+                }}>🐎</div>
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <div style={{ fontFamily: 'var(--serif)', fontSize: 16, color: 'var(--ink)' }}>{g.nome}</div>
+                    {fora && (
+                      <span style={{ fontSize: 9, padding: '2px 6px', borderRadius: 3, fontWeight: 700, background: 'var(--soft)', color: 'var(--ink-3)' }}>FORA DO PLANTEL</span>
+                    )}
+                  </div>
+                  <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>
+                    {dono?.nome || 'sem proprietário'}{g.pelagem ? ` · ${g.pelagem}` : ''}
+                  </div>
+                </div>
+                {onOpenHistorico && (
+                  <button onClick={() => onOpenHistorico(g)} title="Coletas registradas" aria-label={`Coletas de ${g.nome}`} style={botaoIcone}>
+                    <Icon name="clock" size={14} />
+                  </button>
+                )}
+                <button onClick={() => abrirEditar(g)} title="Editar" aria-label={`Editar ${g.nome}`} style={botaoIcone}>
+                  <Icon name="edit" size={14} />
+                </button>
+              </div>
+              <div style={{ fontSize: 12, color: 'var(--ink-2)', marginTop: 10, lineHeight: 1.45 }}>
+                {ultima ? (
+                  <>
+                    Última coleta {fmtDataBr(ultima.data)}{resumo ? ` · ${resumo}` : ''}
+                    <span style={{ color: 'var(--ink-3)' }}> · {coletas.length} coleta{coletas.length > 1 ? 's' : ''} no total</span>
+                  </>
+                ) : (
+                  <span style={{ color: 'var(--ink-3)' }}>Nenhuma coleta registrada.</span>
+                )}
+              </div>
+              {onNovaColeta && (
+                <button onClick={() => onNovaColeta(g)} style={{
+                  marginTop: 10, width: '100%', padding: '9px 12px', borderRadius: 10,
+                  border: `1px solid ${corColeta}`, background: 'transparent', color: corColeta,
+                  fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'var(--sans)',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
+                }}>
+                  <Icon name="plus" size={13} color={corColeta} />
+                  Registrar coleta de sêmen
+                </button>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {showForm && (
+        <Modal onClose={fechar}>
+          <div style={{ fontFamily: 'var(--serif)', fontSize: 20, marginBottom: 14 }}>
+            {editId ? 'Editar garanhão' : 'Novo garanhão'}
+          </div>
+          <FormField label="Nome *">
+            <input value={form.nome} onChange={e => setForm(f => ({ ...f, nome: e.target.value }))} style={inputStyle} autoFocus />
+          </FormField>
+          <FormField label="Proprietário *">
+            <select value={form.proprietarioId} onChange={e => setForm(f => ({ ...f, proprietarioId: e.target.value }))} style={inputStyle}>
+              <option value="">— Selecionar —</option>
+              {proprietariosOrdenados.map(p => <option key={p.id} value={p.id}>{p.nome}</option>)}
+            </select>
+          </FormField>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <FormField label="Pelagem">
+              <select value={form.pelagem} onChange={e => setForm(f => ({ ...f, pelagem: e.target.value }))} style={inputStyle}>
+                {pelagens.map(p => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </FormField>
+            <FormField label="Nascimento">
+              <input type="date" value={form.nascimento} onChange={e => setForm(f => ({ ...f, nascimento: e.target.value }))} style={inputStyle} />
+            </FormField>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <FormField label="Pai">
+              <input value={form.pai} onChange={e => setForm(f => ({ ...f, pai: e.target.value }))} style={inputStyle} />
+            </FormField>
+            <FormField label="Mãe">
+              <input value={form.mae} onChange={e => setForm(f => ({ ...f, mae: e.target.value }))} style={inputStyle} />
+            </FormField>
+          </div>
+          <FormField label="Observações">
+            <textarea value={form.obs} onChange={e => setForm(f => ({ ...f, obs: e.target.value }))} style={{ ...inputStyle, minHeight: 60, resize: 'vertical' }} />
+          </FormField>
+          <div style={{ fontSize: 11, color: 'var(--ink-3)', marginTop: -4, marginBottom: 12 }}>
+            As coletas de sêmen deste garanhão entram na fatura do proprietário.
+          </div>
+          <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            {editId && deleteCavalo && (
+              <button onClick={excluir} style={{ padding: '11px 14px', borderRadius: 10, border: '1px solid #dc262640', background: '#fee2e2', color: '#dc2626', fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'var(--sans)' }}>Excluir</button>
+            )}
+            <button onClick={fechar} style={{ flex: 1, padding: '11px', borderRadius: 10, border: '1px solid var(--line)', background: 'var(--card)', color: 'var(--ink-2)', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--sans)' }}>Cancelar</button>
+            <button onClick={salvar} disabled={!podeSalvar} style={{ flex: 2, padding: '11px', borderRadius: 10, border: 'none', background: CORES_TAB_ATIVA, color: '#fff', fontSize: 13, fontWeight: 700, cursor: podeSalvar ? 'pointer' : 'default', fontFamily: 'var(--sans)', opacity: podeSalvar ? 1 : 0.5 }}>{editId ? 'Salvar' : 'Criar'}</button>
+          </div>
+        </Modal>
+      )}
+    </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────
 // Caderno de reprodução — lista + form completo IA/TE + DG
 // ─────────────────────────────────────────────────────────────
 // tipo `transferencia_embriao` guarda o dado; label mostra "Coleta de
@@ -2988,8 +3243,153 @@ const TIPO_META = {
   diagnostico_gestacao:   { label: 'Diagnóstico de Gestação', short: 'DG', cor: '#15803d', bg: '#dcfce7' },
   tratamento_uterino:     { label: 'Tratamento Uterino', short: 'TU', cor: '#b91c1c', bg: '#fee2e2' },
   diagnostico_avulso:     { label: 'Diagnóstico', short: 'DX', cor: '#0284c7', bg: '#e0f2fe' },
+  // Garanhão (Cadastros → Garanhões). Cobrada como procedimento.
+  coleta_semen:           { label: 'Coleta e Avaliação de Sêmen', short: 'CS', cor: '#4338ca', bg: '#e0e7ff' },
   servico_avulso:         { label: 'Outro serviço avulso', short: 'SV', cor: '#c2410c', bg: '#fed7aa' },
 };
+
+// ── Coleta e avaliação de sêmen ──────────────────────────────
+// Campos guardados em `dados`: volumeMl, concentracao (milhões/mL),
+// motilidadeTotal e motilidadeProgressiva (%), vigor (1 a 5),
+// morfologiaNormal (%), destinoSemen, doses, destinatario.
+const DESTINOS_SEMEN = [
+  ['fresco', 'Fresco'],
+  ['refrigerado', 'Refrigerado'],
+  ['congelado', 'Congelado'],
+  ['avaliacao', 'Só avaliação'],
+];
+// Números digitados no form (aceita vírgula). Vazio ou inválido → null.
+const numColeta = (v) => {
+  if (v === null || v === undefined || String(v).trim() === '') return null;
+  const n = Number(String(v).replace(',', '.'));
+  return Number.isFinite(n) ? n : null;
+};
+const fmtNumBr = (n, casas = 1) => n.toLocaleString('pt-BR', { maximumFractionDigits: casas });
+// Total de espermatozoides em bilhões = volume (mL) × concentração
+// (milhões/mL) ÷ 1000; progressivos = total × motilidade progressiva.
+function totaisColetaSemen(d = {}) {
+  const vol = numColeta(d.volumeMl);
+  const conc = numColeta(d.concentracao);
+  if (vol === null || conc === null) return null;
+  const total = (vol * conc) / 1000;
+  const mp = numColeta(d.motilidadeProgressiva);
+  return { total, progressivos: mp === null ? null : (total * mp) / 100 };
+}
+// Resumo de uma linha: "50 mL · 200 mi/mL · MT 70% · MP 60% · vigor 3 · 8 doses · refrigerado"
+function resumoColetaSemen(d = {}) {
+  const partes = [];
+  const vol = numColeta(d.volumeMl);
+  if (vol !== null) partes.push(`${fmtNumBr(vol)} mL`);
+  const conc = numColeta(d.concentracao);
+  if (conc !== null) partes.push(`${fmtNumBr(conc, 0)} mi/mL`);
+  const mt = numColeta(d.motilidadeTotal);
+  if (mt !== null) partes.push(`MT ${fmtNumBr(mt, 0)}%`);
+  const mp = numColeta(d.motilidadeProgressiva);
+  if (mp !== null) partes.push(`MP ${fmtNumBr(mp, 0)}%`);
+  if (d.vigor) partes.push(`vigor ${d.vigor}`);
+  const doses = numColeta(d.doses);
+  if (doses !== null) partes.push(`${fmtNumBr(doses, 0)} dose${doses === 1 ? '' : 's'}`);
+  const destino = DESTINOS_SEMEN.find(([k]) => k === d.destinoSemen);
+  if (destino) partes.push(destino[1].toLowerCase());
+  return partes.join(' · ');
+}
+// Linhas de detalhe [rótulo, valor] — tela do registro e última anotação.
+function linhasColetaSemen(d = {}) {
+  const linhas = [];
+  const pct = (v) => (numColeta(v) === null ? null : `${fmtNumBr(numColeta(v), 0)}%`);
+  const vol = numColeta(d.volumeMl);
+  if (vol !== null) linhas.push(['Volume', `${fmtNumBr(vol)} mL`]);
+  const conc = numColeta(d.concentracao);
+  if (conc !== null) linhas.push(['Concentração', `${fmtNumBr(conc, 0)} milhões/mL`]);
+  const tot = totaisColetaSemen(d);
+  if (tot) {
+    linhas.push(['Total', `${fmtNumBr(tot.total)} bilhões${tot.progressivos !== null ? ` (${fmtNumBr(tot.progressivos)} bi progressivos)` : ''}`]);
+  }
+  if (pct(d.motilidadeTotal)) linhas.push(['Motilidade total', pct(d.motilidadeTotal)]);
+  if (pct(d.motilidadeProgressiva)) linhas.push(['Motilidade progressiva', pct(d.motilidadeProgressiva)]);
+  if (d.vigor) linhas.push(['Vigor', `${d.vigor} (1 a 5)`]);
+  if (pct(d.morfologiaNormal)) linhas.push(['Morfologia normal', pct(d.morfologiaNormal)]);
+  const destino = DESTINOS_SEMEN.find(([k]) => k === d.destinoSemen);
+  if (destino) linhas.push(['Destino', destino[1]]);
+  const doses = numColeta(d.doses);
+  if (doses !== null) linhas.push(['Doses', fmtNumBr(doses, 0)]);
+  if (d.destinatario) linhas.push(['Para', d.destinatario]);
+  return linhas;
+}
+
+// Campos da coleta no formulário do caderno.
+function BlocoColetaSemen({ dados, setDado, servicos = [], dataRetorno, setDataRetorno, inputStyle }) {
+  const cor = TIPO_META.coleta_semen.cor;
+  const bg = TIPO_META.coleta_semen.bg;
+  const servico = servicoColetaSemen(servicos);
+  const totais = totaisColetaSemen(dados);
+  const numero = (campo, props = {}) => (
+    <input type="number" inputMode="decimal" min="0" step="any" value={dados[campo] ?? ''}
+      onChange={e => setDado(campo, e.target.value)} style={inputStyle} {...props} />
+  );
+  const chip = (ativo) => ({
+    padding: '8px 12px', borderRadius: 8, fontSize: 12, fontWeight: 600,
+    border: `1px solid ${ativo ? cor : 'var(--line)'}`,
+    background: ativo ? bg : 'var(--card)', color: ativo ? cor : 'var(--ink-2)',
+    cursor: 'pointer', fontFamily: 'var(--sans)',
+  });
+  return (
+    <>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <FormField label="Volume (mL)">{numero('volumeMl', { placeholder: 'Ex.: 50' })}</FormField>
+        <FormField label="Concentração (milhões/mL)">{numero('concentracao', { placeholder: 'Ex.: 200' })}</FormField>
+      </div>
+      {totais && (
+        <div style={{ margin: '-4px 0 12px', padding: '8px 12px', borderRadius: 8, background: bg, color: cor, fontSize: 12, fontWeight: 600 }}>
+          Total: {fmtNumBr(totais.total)} bilhões de espermatozoides
+          {totais.progressivos !== null ? ` · ${fmtNumBr(totais.progressivos)} bi progressivos` : ''}
+        </div>
+      )}
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <FormField label="Motilidade total (%)">{numero('motilidadeTotal', { max: 100 })}</FormField>
+        <FormField label="Motilidade progressiva (%)">{numero('motilidadeProgressiva', { max: 100 })}</FormField>
+      </div>
+      <FormField label="Vigor (1 a 5)">
+        <div style={{ display: 'flex', gap: 6 }}>
+          {['1', '2', '3', '4', '5'].map(v => (
+            <button key={v} type="button" onClick={() => setDado('vigor', dados.vigor === v ? '' : v)}
+              style={{ ...chip(dados.vigor === v), flex: 1, padding: '8px 0' }}>{v}</button>
+          ))}
+        </div>
+      </FormField>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+        <FormField label="Morfologia normal (%)">{numero('morfologiaNormal', { max: 100 })}</FormField>
+        <FormField label="Doses produzidas">{numero('doses', { inputMode: 'numeric', step: '1' })}</FormField>
+      </div>
+      <FormField label="Destino do sêmen">
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          {DESTINOS_SEMEN.map(([v, lbl]) => (
+            <button key={v} type="button" onClick={() => setDado('destinoSemen', dados.destinoSemen === v ? '' : v)}
+              style={chip(dados.destinoSemen === v)}>{lbl}</button>
+          ))}
+        </div>
+      </FormField>
+      <FormField label="Para (égua ou haras)">
+        <input value={dados.destinatario || ''} onChange={e => setDado('destinatario', e.target.value)} style={inputStyle} placeholder="Opcional" />
+      </FormField>
+      <FormField label="Próxima coleta (se houver)">
+        <input type="date" value={dataRetorno || ''} onChange={e => setDataRetorno(e.target.value)} style={inputStyle} />
+      </FormField>
+      {servico ? (
+        <div style={{ margin: '-2px 0 12px', fontSize: 11, color: 'var(--ink-3)' }}>
+          Na fatura do proprietário: {servico.nome} · {formatBRL(Number(servico.valor) || 0)}
+        </div>
+      ) : (
+        <div style={{
+          margin: '-2px 0 12px', padding: '8px 12px', borderRadius: 8,
+          background: '#fef3c7', border: '1px solid #f59e0b', fontSize: 11, color: '#78350f',
+        }}>
+          Para entrar na fatura com valor, cadastre o serviço "Coleta e avaliação de sêmen" em Cadastros → Serviços.
+        </div>
+      )}
+    </>
+  );
+}
 
 // Helper: égua é receptora?
 const ehReceptora = (egua) => {
@@ -3281,7 +3681,7 @@ function ReproCaderno({
               </div>
               {r.dataRetorno && (
                 <div style={{ fontSize: 11, color: '#b45309', marginTop: 4 }}>
-                  ↩ Retorno {fmtDataBr(r.dataRetorno)}
+                  ↩ {r.tipo === 'coleta_semen' ? 'Próxima coleta' : 'Retorno'} {fmtDataBr(r.dataRetorno)}
                 </div>
               )}
             </button>
@@ -4424,6 +4824,9 @@ function montarInsumosFinais({ manuais, tipo, dados, insumos = [], servicos = []
   else if (tipo === 'servico_avulso' && dados.servicoId) {
     const sv = servicos.find(s => s.id === dados.servicoId);
     if (sv) svcsVinculados.push(sv);
+  } else if (tipo === 'coleta_semen') {
+    const sv = servicoColetaSemen(servicos);
+    if (sv) svcsVinculados.push(sv);
   } else if (tipo === 'tratamento_uterino') {
     const svcTU = resolverServicoPorMatcher(servicos, TU_MATCHERS.servTratamentoUterino);
     if (svcTU) svcsVinculados.push(svcTU);
@@ -4483,6 +4886,9 @@ function obrigatoriosDoServico(tipo, dados = {}, servicos = []) {
   }
   else if (tipo === 'servico_avulso' && dados.servicoId) {
     const sv = servicos.find(s => s.id === dados.servicoId);
+    if (sv) svcs.push(sv);
+  } else if (tipo === 'coleta_semen') {
+    const sv = servicoColetaSemen(servicos);
     if (sv) svcs.push(sv);
   } else if (tipo === 'tratamento_uterino') {
     const svcTU = resolverServicoPorMatcher(servicos, TU_MATCHERS.servTratamentoUterino);
@@ -4605,6 +5011,8 @@ function UltimaAnotacaoEgua({ eguaId, eguasRepro = [], propRepro = [], locaisRep
     const dx = d.dx || {};
     if (dx.biopsia) linhas.push(['Dx', 'Biópsia endometrial']);
     if (dx.cultura) linhas.push(['Dx', 'Cultura + antibiograma']);
+  } else if (ultimo.tipo === 'coleta_semen') {
+    linhas.push(...linhasColetaSemen(d));
   }
   // Ocitocina em doses também na IA e no TU.
   if (ultimo.tipo !== 'controle_folicular') {
@@ -4643,7 +5051,7 @@ function UltimaAnotacaoEgua({ eguaId, eguasRepro = [], propRepro = [], locaisRep
         <div style={{ fontSize: 12, color: 'var(--ink-3)' }}>Sem detalhes registrados.</div>
       )}
       {linhas.map(([k, v]) => (
-        <div key={k} style={{ display: 'flex', fontSize: 12, color: 'var(--ink-2)', padding: '2px 0' }}>
+        <div key={k} style={{ display: 'flex', gap: 8, fontSize: 12, color: 'var(--ink-2)', padding: '2px 0' }}>
           <span style={{ color: 'var(--ink-3)', minWidth: 95 }}>{k}</span>
           <span style={{ color: 'var(--ink)', flex: 1 }}>{v}</span>
         </div>
@@ -4669,7 +5077,7 @@ function UltimaAnotacaoEgua({ eguaId, eguasRepro = [], propRepro = [], locaisRep
               display: 'flex', alignItems: 'center', gap: 4,
             }}
           >
-            <Icon name="clock" size={11} /> Ver histórico da égua
+            <Icon name="clock" size={11} /> Ver histórico {ehGaranhao(egua) ? 'do garanhão' : 'da égua'}
           </button>
         </div>
       )}
@@ -4754,7 +5162,14 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
     localId: novoBase?.localId || '',
   });
 
-  const [tipo, setTipo] = useState(init.tipo || 'controle_folicular');
+  // Visita ou retorno agendado de um garanhão chega aqui como CF: num
+  // registro novo, troca pela coleta de sêmen (CF, IA etc. são de égua).
+  const tipoInicial = (() => {
+    const t = init.tipo || 'controle_folicular';
+    if (registro || TIPOS_GARANHAO.includes(t)) return t;
+    return ehGaranhao(eguasRepro.find(e => e.id === init.eguaId)) ? 'coleta_semen' : t;
+  })();
+  const [tipo, setTipo] = useState(tipoInicial);
   const [data, setData] = useState(init.data || hoje);
   const [eguaId, setEguaId] = useState(init.eguaId || '');
   const [localId, setLocalId] = useState(init.localId || '');
@@ -4780,6 +5195,17 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
   const limparRascunho = () => { try { localStorage.removeItem(draftKey); } catch {}; setRascunhoIndicador(false); };
 
   const eguaSel = eguasRepro.find(e => e.id === eguaId);
+  const garanhaoSel = ehGaranhao(eguaSel);
+
+  // Coleta de sêmen é de garanhão; os outros tipos (menos o serviço
+  // avulso) são de égua. Trocar o tipo tira o animal que não serve.
+  const trocarTipo = (k) => {
+    setTipo(k);
+    setDados({});
+    if (!eguaSel) return;
+    const serve = k === 'coleta_semen' ? garanhaoSel : (k === 'servico_avulso' || !garanhaoSel);
+    if (!serve) setEguaId('');
+  };
 
   // Se a égua tem local padrão, sugere ao selecionar
   useEffect(() => {
@@ -4989,19 +5415,24 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
         {registro ? 'Editar registro' : 'Novo registro'}
       </div>
 
-      {/* Tipo — filtra conforme categoria da égua selecionada.
+      {/* Tipo — filtra conforme categoria do animal selecionado.
+          Garanhão: só Coleta de Sêmen e serviço avulso.
           Receptora: oculta IA/CE, mostra Inovulação.
-          Outras éguas: mostra tudo exceto Inovulação. */}
+          Outras éguas: mostra tudo exceto Inovulação e Coleta de Sêmen.
+          Sem animal escolhido: inclui a Coleta de Sêmen. */}
       <FormField label="Tipo de atividade">
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {Object.entries(TIPO_META)
             .filter(([k]) => {
+              if (k === tipo) return true;
+              if (garanhaoSel) return TIPOS_GARANHAO.includes(k);
+              if (eguaSel && k === 'coleta_semen') return false;
               const receptora = ehReceptora(eguaSel);
               if (receptora) return k !== 'inseminacao_artificial' && k !== 'transferencia_embriao';
               return k !== 'inovulacao_embriao';
             })
             .map(([k, m]) => (
-              <button key={k} onClick={() => { setTipo(k); setDados({}); }} style={{
+              <button key={k} onClick={() => trocarTipo(k)} style={{
                 flex: '1 1 45%', minWidth: 120, padding: '10px 8px', borderRadius: 10,
                 border: `1.5px solid ${tipo === k ? m.cor : 'var(--line)'}`,
                 background: tipo === k ? m.bg : 'var(--card)', color: tipo === k ? m.cor : 'var(--ink-2)',
@@ -5011,16 +5442,39 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
         </div>
       </FormField>
 
-      {/* Égua + Data + Local */}
-      <FormField label="Égua *">
-        <select value={eguaId} onChange={e => setEguaId(e.target.value)} style={inputStyle}>
-          <option value="">— Selecionar —</option>
-          {[...eguasRepro].sort((a, b) => a.nome.localeCompare(b.nome, 'pt')).map(e => {
-            const prop = propRepro.find(p => (e.proprietarioIds || [e.proprietarioId]).includes(p.id));
-            return <option key={e.id} value={e.id}>{e.nome}{prop ? ` · ${prop.nome}` : ''}</option>;
-          })}
-        </select>
-      </FormField>
+      {/* Animal + Data + Local. Coleta de sêmen → garanhões; serviço
+          avulso → éguas e garanhões; o resto → éguas. */}
+      {(() => {
+        const ehColeta = tipo === 'coleta_semen';
+        const porNome = (a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt');
+        const garanhoesLista = eguasRepro.filter(ehGaranhao).sort(porNome);
+        const eguasLista = eguasRepro.filter(e => !ehGaranhao(e)).sort(porNome);
+        const comGaranhoes = tipo === 'servico_avulso' && garanhoesLista.length > 0;
+        const noGrupo = (e) => (ehColeta ? ehGaranhao(e) : (tipo === 'servico_avulso' || !ehGaranhao(e)));
+        // Registro antigo com animal de outro grupo continua aparecendo.
+        const foraDoGrupo = eguaSel && !noGrupo(eguaSel) ? [eguaSel] : [];
+        const opcao = (e) => {
+          const prop = propRepro.find(p => (e.proprietarioIds || [e.proprietarioId]).includes(p.id));
+          return <option key={e.id} value={e.id}>{e.nome}{prop ? ` · ${prop.nome}` : ''}</option>;
+        };
+        return (
+          <FormField label={ehColeta ? 'Garanhão *' : (comGaranhoes ? 'Égua ou garanhão *' : 'Égua *')}>
+            <select value={eguaId} onChange={e => setEguaId(e.target.value)} style={inputStyle}>
+              <option value="">— Selecionar —</option>
+              {foraDoGrupo.map(opcao)}
+              {ehColeta && garanhoesLista.map(opcao)}
+              {comGaranhoes && <optgroup label="Éguas">{eguasLista.map(opcao)}</optgroup>}
+              {comGaranhoes && <optgroup label="Garanhões">{garanhoesLista.map(opcao)}</optgroup>}
+              {!ehColeta && !comGaranhoes && eguasLista.map(opcao)}
+            </select>
+            {ehColeta && garanhoesLista.length === 0 && (
+              <div style={{ fontSize: 11, color: '#b45309', marginTop: 6 }}>
+                Nenhum garanhão cadastrado. Cadastre em Cadastros → Garanhões.
+              </div>
+            )}
+          </FormField>
+        );
+      })()}
 
       {/* Card com a última anotação da égua selecionada — serve de guia
           pra decidir o próximo passo (ex: viu ovário dir 35mm no último
@@ -5549,6 +6003,11 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
         <BlocoDiagnostico dados={dados} setDado={setDado} servicos={servicos} eguaId={eguaId} inputStyle={inputStyle} />
       )}
 
+      {tipo === 'coleta_semen' && (
+        <BlocoColetaSemen dados={dados} setDado={setDado} servicos={servicos}
+          dataRetorno={dataRetorno} setDataRetorno={setDataRetorno} inputStyle={inputStyle} />
+      )}
+
       {tipo === 'servico_avulso' && (
         <>
           <FormField label="Serviço *">
@@ -5759,6 +6218,9 @@ function DetalheRegistroRepro({ registro, eguasRepro, propRepro, locaisRepro, ve
             <DetalheLinha label="Vesícula" valor={d.tamanhoVesicula} />
           </>
         )}
+        {registro.tipo === 'coleta_semen' && linhasColetaSemen(d).map(([label, valor]) => (
+          <DetalheLinha key={label} label={label} valor={valor} />
+        ))}
         {/* Medicamentos aplicados (no CF todos; na IA e no TU, a Ocitocina) */}
         {d.medRapidos && Object.entries(d.medRapidos).map(([slug, v]) => {
           const m = MED_RAPIDO.find(x => x.slug === slug);
@@ -5768,7 +6230,7 @@ function DetalheRegistroRepro({ registro, eguasRepro, propRepro, locaisRepro, ve
             : `${v.doses} dose(s)${m.mlPorDose ? ` = ${Number(v.doses) * m.mlPorDose} mL` : ''}`;
           return <DetalheLinha key={slug} label={m.label} valor={desc} />;
         })}
-        {registro.dataRetorno && <DetalheLinha label="Retorno" valor={fmtDataBr(registro.dataRetorno)} />}
+        {registro.dataRetorno && <DetalheLinha label={registro.tipo === 'coleta_semen' ? 'Próxima coleta' : 'Retorno'} valor={fmtDataBr(registro.dataRetorno)} />}
         {d.observacoes && (
           <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--line)' }}>
             <div style={{ fontSize: 10, color: 'var(--ink-3)', textTransform: 'uppercase', letterSpacing: '0.07em', fontWeight: 700, marginBottom: 3 }}>Observações</div>
@@ -5876,26 +6338,34 @@ function ReproCadastros({
   onOpenLocal,
   onOpenHistoricoEgua,
   abrirGestanteForm = false, onConsumirGestanteForm,
+  registrosRepro = [], onNovaColeta,
 }) {
   const [sub, setSub] = useState(subInicial);
+  // A barra de abas rola na horizontal: aba escolhida fora da tela (ex.:
+  // Garanhões pelo atalho da home) é trazida para a vista.
+  const abaAtivaRef = useRef(null);
+  useEffect(() => {
+    try { abaAtivaRef.current?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch {}
+  }, [sub]);
 
   const abas = [
     ['locais', 'Locais'],
     ['centrais', 'Centrais'],
     ['proprietarios', 'Proprietários'],
     ['eguas', 'Éguas'],
+    ['garanhoes', 'Garanhões'],
     ['insumos', 'Insumos'],
     ['servicos', 'Serviços'],
   ];
 
   return (
     <div>
-      <TopBar title="Cadastros" subtitle="Locais · Propr · Éguas · Insumos · Serv" />
+      <TopBar title="Cadastros" subtitle="Locais · Propr · Éguas · Garanhões · Insumos · Serv" />
       <div style={{
         display: 'flex', overflowX: 'auto', borderBottom: '1px solid var(--line)', background: 'var(--bg)',
       }}>
         {abas.map(([id, lbl]) => (
-          <button key={id} onClick={() => setSub(id)} style={{
+          <button key={id} ref={sub === id ? abaAtivaRef : null} onClick={() => setSub(id)} style={{
             flex: '1 0 auto', minWidth: 90, padding: '10px 8px', border: 'none', background: 'none',
             borderBottom: `2px solid ${sub === id ? CORES_TAB_ATIVA : 'transparent'}`,
             color: sub === id ? CORES_TAB_ATIVA : 'var(--ink-3)',
@@ -5944,6 +6414,18 @@ function ReproCadastros({
           formAbertoExterno={abrirGestanteForm}
           onFecharFormExterno={onConsumirGestanteForm}
           preFillCategoria={abrirGestanteForm ? 'Gestante' : null}
+        />
+      )}
+      {sub === 'garanhoes' && (
+        <ReproGaranhoes
+          garanhoes={eguasRepro.filter(ehGaranhao)}
+          propRepro={propRepro}
+          registrosRepro={registrosRepro}
+          addCavalo={addCavalo}
+          updateCavalo={updateCavalo}
+          deleteCavalo={deleteCavalo}
+          onOpenHistorico={onOpenHistoricoEgua}
+          onNovaColeta={onNovaColeta}
         />
       )}
       {sub === 'insumos' && (
@@ -7172,8 +7654,9 @@ function ReproCalendario({ registrosRepro, eguasRepro, locaisRepro, vetsExternos
 // Cada evento mostra tipo, cor do vet, campos resumo (garanhão, DG
 // resultado, medicamentos etc). Click no card abre o detalhe.
 // ─────────────────────────────────────────────────────────────
-function HistoricoEgua({ egua, registrosRepro, vetsExternos, locaisRepro, propRepro, onBack, onOpenRegistro }) {
+function HistoricoEgua({ egua, registrosRepro, vetsExternos, locaisRepro, propRepro, onBack, onOpenRegistro, onNovaColeta = null }) {
   const [tipoFiltro, setTipoFiltro] = useState('');
+  const garanhao = ehGaranhao(egua);
   const meus = (registrosRepro || [])
     .filter(r => r.eguaId === egua.id)
     .filter(r => !tipoFiltro || r.tipo === tipoFiltro)
@@ -7232,20 +7715,32 @@ function HistoricoEgua({ egua, registrosRepro, vetsExternos, locaisRepro, propRe
       }
       case 'servico_avulso':
         return d.servicoId ? '(serviço)' : '';
+      case 'coleta_semen':
+        return resumoColetaSemen(d) || 'coleta de sêmen';
       default: return '';
     }
   };
 
   return (
     <div>
-      <TopBar title={egua.nome} subtitle={`Histórico reprodutivo${prop ? ' · ' + prop.nome : ''}`} />
-      <div style={{ padding: '4px 20px 0' }}>
+      <TopBar title={egua.nome} subtitle={`${garanhao ? 'Coletas de sêmen' : 'Histórico reprodutivo'}${prop ? ' · ' + prop.nome : ''}`} />
+      <div style={{ padding: '4px 20px 0', display: 'flex', alignItems: 'center', gap: 8 }}>
         <button onClick={onBack} style={{
           background: 'none', border: 'none', color: 'var(--ink-3)', cursor: 'pointer',
           padding: '6px 0', fontSize: 12, display: 'flex', alignItems: 'center', gap: 4, fontFamily: 'var(--sans)',
         }}>
           <Icon name="arrow-left" size={14} /> Voltar
         </button>
+        {onNovaColeta && (
+          <button onClick={onNovaColeta} style={{
+            marginLeft: 'auto', padding: '7px 12px', borderRadius: 10,
+            border: `1px solid ${TIPO_META.coleta_semen.cor}`, background: 'transparent',
+            color: TIPO_META.coleta_semen.cor, fontSize: 12, fontWeight: 700, cursor: 'pointer',
+            fontFamily: 'var(--sans)', display: 'flex', alignItems: 'center', gap: 5,
+          }}>
+            <Icon name="plus" size={12} color={TIPO_META.coleta_semen.cor} /> Registrar coleta
+          </button>
+        )}
       </div>
 
       {/* Sumário */}
@@ -8997,6 +9492,16 @@ export function ReproApp({
     setTab('caderno');
     setScreen('repro-caderno');
   };
+  // Nova coleta de sêmen pelo cadastro do garanhão: abre o formulário do
+  // caderno já com o garanhão e o tipo.
+  const abrirNovaColeta = (garanhao) => {
+    setPreFillCaderno({
+      eguaId: garanhao.id, tipo: 'coleta_semen', dados: {},
+      data: new Date().toLocaleDateString('sv-SE'), localId: localFiltroId || null,
+    });
+    setTab('caderno');
+    setScreen('repro-caderno');
+  };
   const abrirCadastroGestante = () => {
     setCadSub('eguas');
     setLocalSelecionado(null);
@@ -9056,9 +9561,12 @@ export function ReproApp({
           locaisRepro={locaisRepro}
           propRepro={propRepro}
           onBack={() => setHistoricoEguaId(null)}
+          onNovaColeta={ehGaranhao(eg) ? () => { setHistoricoEguaId(null); abrirNovaColeta(eg); } : null}
           onOpenRegistro={(r) => {
             // Abre o form pra edição rápida
             setHistoricoEguaId(null);
+            // Garanhão: abre a própria coleta para editar.
+            if (ehGaranhao(eg)) { abrirCadernoEditarRegistro(r.id); return; }
             setPreFillCaderno({
               eguaId: r.eguaId, localId: r.localId, data: r.data, tipo: r.tipo, dados: r.dados || {},
             });
@@ -9111,9 +9619,13 @@ export function ReproApp({
         deleteServico={deleteServico}
         subInicial={cadSub}
         onOpenLocal={(l) => setLocalSelecionado(l.id)}
-        onOpenHistoricoEgua={(e) => setHistoricoEguaId(e.id)}
+        // Guarda a aba para o "Voltar" do histórico cair nela de novo.
+        onOpenHistoricoEgua={(e) => { setCadSub(ehGaranhao(e) ? 'garanhoes' : 'eguas'); setHistoricoEguaId(e.id); }}
         abrirGestanteForm={abrirGestanteForm}
         onConsumirGestanteForm={() => setAbrirGestanteForm(false)}
+        // Coletas de todos os locais (o card mostra a última do garanhão)
+        registrosRepro={registrosReproTodos}
+        onNovaColeta={abrirNovaColeta}
       />;
     }
   } else if (screen === 'repro-caderno') {
