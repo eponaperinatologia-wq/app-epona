@@ -6,7 +6,7 @@ import { Icon } from './icons';
 import { norm, formatBRL, CATEGORIAS_INSUMOS, CATEGORIAS_SERVICOS } from './data';
 import { TopBar } from './screens';
 import { trocarSenhaVetExterno } from './auth-vet-externo';
-import { calcFaturaRepro, calcFaturasExternas, dividirFatura, servicosPadrao, servicoTeParaResultado, servicoColetaSemen, INICIO_INSUMOS_DO_VET, INICIO_PROCEDIMENTOS_70_30, comEguasNaFatura, comSecoesQueFaltam, textoComEgua } from './utils/faturaRepro';
+import { calcFaturaRepro, calcFaturasExternas, dividirFatura, servicosPadrao, servicoTeParaResultado, servicoColetaSemen, INICIO_INSUMOS_DO_VET, INICIO_PROCEDIMENTOS_70_30, comEguasNaFatura, comSecoesQueFaltam, comDivisaoCompleta, textoComEgua } from './utils/faturaRepro';
 import { gerarPdfFaturaRepro, nomePdfFaturaRepro } from './utils/pdfFaturaRepro';
 import { sendPush } from './utils/push';
 import { SwitcherContas } from './multiSessionUi';
@@ -7942,6 +7942,7 @@ function ReproCobrancas({
       {sub === 'divisao' && (
         <ReproDivisao
           propRepro={propRepro}
+          genealogicos={genealogicosRepro}
           registros={registrosRepro}
           cavalos={cavalos}
           proprietarios={proprietarios}
@@ -8116,7 +8117,7 @@ function ReproFaturas({
               ? { ...chipStyle, background: '#fef3c7', color: '#92400e' }
               : { ...chipStyle, background: 'var(--soft)', color: 'var(--ink-3)' };
           const chipLabel = status === 'paga' ? 'Paga' : status === 'fechada' ? 'A receber' : 'Aberta';
-          const divisaoResumo = persist?.divisao;
+          const divisaoResumo = persist?.divisao ? comDivisaoCompleta(persist.divisao, fat) : null;
           return (
             <button key={prop.id} onClick={() => setPropAberto(prop.id)} style={{
               width: '100%', textAlign: 'left', cursor: 'pointer',
@@ -8254,7 +8255,9 @@ function ReproFaturaDetalhe({
   const isFechada = status === 'fechada' || status === 'paga';
   const isPaga = status === 'paga';
   // Divisão desta fatura: usa a congelada se já fechada; senão calcula on-the-fly
-  const divisaoAtual = persist?.divisao || dividirFatura(fatura, vetsExternos);
+  const divisaoAtual = persist?.divisao
+    ? comDivisaoCompleta(persist.divisao, fatura)
+    : dividirFatura(fatura, vetsExternos);
   const fecharFatura = async () => {
     if (!addFaturaRepro || !fatura?.proprietario?.id) return;
     const id = `frr_${fatura.proprietario.id}_${fatura.ref.ano}_${String(fatura.ref.mes).padStart(2, '0')}`;
@@ -8792,13 +8795,15 @@ const LinhaDivisao = ({ label, sub, valor, icon, iconBg, iconColor, iniciais }) 
 function ReproDivisao({
   propRepro, registros, cavalos, proprietarios, servicos, insumos,
   vetKmLocais, locais, vetsExternos, faturasRepro = [], ajustesFaturasRepro = [],
-  contratosAssessoria = [], visitasClinicas = [],
+  contratosAssessoria = [], visitasClinicas = [], genealogicos = [],
 }) {
   const hoje = new Date();
   const [mesRef, setMesRef] = useState({ mes: hoje.getMonth() + 1, ano: hoje.getFullYear() });
 
+  // Mesmos dados da tela de Faturas (inclusive genealógicos, para a inspeção
+  // ABCCH entrar no total).
   const deps = {
-    registros, cavalos, proprietarios, servicos, insumos, vetKmLocais, locais, contratosAssessoria, visitasClinicas,
+    registros, cavalos, proprietarios, servicos, insumos, vetKmLocais, locais, contratosAssessoria, visitasClinicas, genealogicos,
     ajustesFaturas: ajustesFaturasRepro,
   };
   // Desde out/2026 os insumos vão pro vet que registrou (antes, Epona) e
@@ -8814,11 +8819,14 @@ function ReproDivisao({
   const itens = [];
   for (const p of propRepro) {
     const persist = faturasRepro.find(f => f.proprietarioId === p.id && f.ano === mesRef.ano && f.mes === mesRef.mes);
+    const calcular = () => calcFaturaRepro(p.id, mesRef, deps, { agruparDescartaveis: true });
     const fat = persist?.snapshot?.total !== undefined
-      ? persist.snapshot
-      : calcFaturaRepro(p.id, mesRef, deps, { agruparDescartaveis: true });
+      ? comSecoesQueFaltam(persist.snapshot, calcular)
+      : calcular();
     if (!persist && (fat.total || 0) <= 0) continue;
-    const divisao = persist?.divisao || dividirFatura(fat, vetsExternos);
+    const divisao = persist?.divisao
+      ? comDivisaoCompleta(persist.divisao, fat)
+      : dividirFatura(fat, vetsExternos);
     itens.push({ prop: p, fat, persist, divisao });
   }
   itens.sort((a, b) => (a.prop.nome || '').localeCompare(b.prop.nome || '', 'pt'));
@@ -8854,6 +8862,7 @@ function ReproDivisao({
           <strong> {procedimentos7030 ? 'procedimentos' : 'IA/TE'} 70 vet · 30 Epona</strong> · <strong>resultado 50 vet · 50 Epona</strong>
           {!procedimentos7030 && <> · <strong>avulsos 100 vet</strong></>}
           {residentesNomes && <> · <strong>{residentesNomes} (residente): só km</strong>, o resto Epona</>}
+          {' · '}<strong>inspeção ABCCH e aluguel de receptora 100 Epona</strong>
         </div>
       </div>
 
@@ -8871,7 +8880,7 @@ function ReproDivisao({
             A repassar agora (faturas pagas)
           </div>
           <LinhaDivisao
-            label="Epona Stud" sub={`${insumosDoVet ? '' : 'Insumos + '}30 ${procedimentos7030 ? 'procedimentos' : 'IA/TE'} + 50 resultado`}
+            label="Epona Stud" sub={`${insumosDoVet ? '' : 'Insumos + '}30 ${procedimentos7030 ? 'procedimentos' : 'IA/TE'} + 50 resultado + inspeção + aluguel`}
             valor={totais.paga.epona} icon="building" iconBg="var(--accent-soft)" iconColor="var(--accent)"
           />
           {vetsOrdenados(totais.paga.porVet).map(({ vet, valor }) => (

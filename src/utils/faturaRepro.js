@@ -860,6 +860,8 @@ export function calcFaturasExternas(ref, deps) {
 //   Vet residente (salário fixo, ex.: Laura) → só o km das visitas dela é
 //                   dela; procedimentos, resultados, avulsos (inclusive
 //                   transporte), materiais e assessoria ficam 100% Epona
+//   Inspeção ABCCH (registro genealógico, com o km lançado nela) e
+//   aluguel de receptora → 100% Epona
 // Retorna: { epona: n, porVet: { [vetId]: n } }
 // vetsExternos passado opcionalmente pra determinar interno_epona na regra
 // de assessoria. Se não passar, assume que todos participantes contam
@@ -927,5 +929,26 @@ export function dividirFatura(fatura, vetsExternos = []) {
       for (const v of externos) addVet(v.id, porCada);
     }
   }
+  // Inspeção ABCCH (registro genealógico) e aluguel de receptora → 100% Epona
+  for (const l of (fatura.inspecoesLinhas || [])) acc.epona += Number(l.valor) || 0;
+  for (const l of (fatura.alugueisLinhas || [])) acc.epona += Number(l.valor) || 0;
   return acc;
+}
+
+// ─────────────────────────────────────────────────────────────
+// Divisões congeladas antes de 15/12/2026 deixavam de fora a inspeção ABCCH
+// e o aluguel de receptora: a soma ficava menor que o total da fatura.
+// Esses valores são 100% Epona. Se o que falta na divisão congelada for
+// exatamente a soma deles, acrescenta à parte do Epona. A parte de cada vet
+// nunca muda. `fatura` é o snapshot já completado por comSecoesQueFaltam.
+// ─────────────────────────────────────────────────────────────
+export function comDivisaoCompleta(divisao, fatura) {
+  if (!divisao || !fatura) return divisao;
+  const daEpona = (Number(fatura.inspecoesTotal) || 0) + (Number(fatura.alugueisTotal) || 0);
+  if (daEpona < 0.005) return divisao;
+  const somaDivisao = (Number(divisao.epona) || 0)
+    + Object.values(divisao.porVet || {}).reduce((s, v) => s + (Number(v) || 0), 0);
+  const falta = (Number(fatura.total) || 0) - somaDivisao;
+  if (Math.abs(falta - daEpona) >= 0.01) return divisao;
+  return { ...divisao, epona: (Number(divisao.epona) || 0) + daEpona };
 }
