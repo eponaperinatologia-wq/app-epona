@@ -1832,15 +1832,23 @@ const loadAllData = async (user = currentUser) => {
   // ── Vets Externos (Epona Repro Team) ─────────────────────────
   const addVetExterno = (data) => {
     const newId = 've_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-    const novo = { id: newId, nome: data.nome || 'Novo vet', cor: data.cor || '#7c2d8c', ativo: true };
+    const novo = { id: newId, nome: data.nome || 'Novo vet', cor: data.cor || '#7c2d8c', ativo: true, residente: !!data.residente };
     setVetsExternos(prev => [...prev, novo]);
-    dbInsert('vets_externos', toDbVetExterno(novo));
+    // A marca de residente vai num update à parte: sem a coluna no banco
+    // (migração ainda não rodada), só ela falha, e a vet é criada.
+    dbInsert('vets_externos', toDbVetExterno({ ...novo, residente: false })).then(ok => {
+      if (ok && novo.residente) dbUpdate('vets_externos', newId, { residente: true });
+    });
     return newId;
   };
   const updateVetExterno = (id, patch) => {
     setVetsExternos(prev => prev.map(v => v.id === id ? { ...v, ...patch } : v));
     const cur = vetsExternos.find(v => v.id === id);
-    dbUpdate('vets_externos', id, toDbVetExterno({ ...cur, ...patch }));
+    const linha = toDbVetExterno({ ...cur, ...patch });
+    // Mudou a marca de residente: grava sempre (toDbVetExterno só manda a
+    // coluna quando o banco já a tem ou quando a vet é residente).
+    if ('residente' in patch && !!patch.residente !== !!cur?.residente) linha.residente = !!patch.residente;
+    dbUpdate('vets_externos', id, linha);
   };
   const refetchVetExterno = async (id) => {
     const { data } = await supabase.from('vets_externos').select('*').eq('id', id).single();

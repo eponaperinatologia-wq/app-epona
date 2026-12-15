@@ -8311,6 +8311,9 @@ function ReproDivisao({
   const inicioMes = `${mesRef.ano}-${String(mesRef.mes).padStart(2, '0')}-01`;
   const insumosDoVet = inicioMes >= INICIO_INSUMOS_DO_VET;
   const procedimentos7030 = inicioMes >= INICIO_PROCEDIMENTOS_70_30;
+  // Residentes (salário fixo) na regra: primeiro nome de cada uma.
+  const residentesNomes = vetsExternos.filter(v => v.residente)
+    .map(v => (v.nome || '').trim().split(/\s+/)[0]).filter(Boolean).join(', ');
   // Pra cada proprietário, pega a fatura (persistida se houver, senão on-the-fly)
   // e computa a divisão daquela fatura individual.
   const itens = [];
@@ -8355,6 +8358,7 @@ function ReproDivisao({
           Regras: <strong>insumos 100 {insumosDoVet ? 'vet que registrou' : 'Epona'}</strong> · <strong>km {procedimentos7030 ? 'e transporte ' : ''}100 vet</strong> ·
           <strong> {procedimentos7030 ? 'procedimentos' : 'IA/TE'} 70 vet · 30 Epona</strong> · <strong>resultado 50 vet · 50 Epona</strong>
           {!procedimentos7030 && <> · <strong>avulsos 100 vet</strong></>}
+          {residentesNomes && <> · <strong>{residentesNomes} (residente): só km</strong>, o resto Epona</>}
         </div>
       </div>
 
