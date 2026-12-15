@@ -5115,33 +5115,56 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
   // Data local (toISOString é UTC: depois das 21h caía no dia seguinte e
   // o registro do último dia do mês ia para a fatura do mês seguinte).
   const hoje = new Date().toLocaleDateString('sv-SE');
-  // Chave do rascunho: por id (editando) ou por sessão nova.
-  // Rascunho protege contra crash/queda de rede — restaurado no next open.
-  const draftKey = registro?.id
-    ? `epona_repro_draft_edit_${registro.id}`
-    : `epona_repro_draft_new_${currentUser?.id || 'anon'}`;
+  // Registro de égua (o padrão) ou de garanhão. No registro novo o vet troca
+  // no topo do formulário; na edição vale o do próprio registro. Vindo do
+  // card do garanhão (ou de um retorno dele na agenda), já abre em garanhão.
+  const ehRegistroDeGaranhao = (r) => !!r
+    && (r.tipo === 'coleta_semen' || ehGaranhao(eguasRepro.find(e => e.id === r.eguaId)));
+  const modoInicial = ehRegistroDeGaranhao(registro || novoBase) ? 'garanhao' : 'egua';
+  const [modo, setModo] = useState(modoInicial);
 
-  const carregarRascunho = () => {
+  // Chave do rascunho: por id (editando) ou por sessão nova, uma para égua e
+  // outra para garanhão: o rascunho de uma coleta nunca abre o form de égua.
+  // Rascunho protege contra crash/queda de rede — restaurado no next open.
+  const chaveRascunho = (m) => (registro?.id
+    ? `epona_repro_draft_edit_${registro.id}`
+    : `epona_repro_draft_new_${m === 'garanhao' ? 'garanhao_' : ''}${currentUser?.id || 'anon'}`);
+  const draftKey = chaveRascunho(modo);
+  const lerRascunho = (chave) => {
     try {
-      const raw = localStorage.getItem(draftKey);
-      if (!raw) return null;
-      const parsed = JSON.parse(raw);
-      if (!parsed || parsed.__savedAt) return parsed;
-      return parsed;
+      const raw = localStorage.getItem(chave);
+      return raw ? JSON.parse(raw) : null;
     } catch { return null; }
   };
+  // Rascunho de registro novo só vale no modo dele.
+  const rascunhoServe = (r, m) => (m === 'garanhao'
+    ? TIPOS_GARANHAO.includes(r.tipo) && (!r.eguaId || ehGaranhao(eguasRepro.find(e => e.id === r.eguaId)))
+    : !ehRegistroDeGaranhao(r));
   // Assinatura do registro salvo: um rascunho de edição só vale se foi feito
   // sobre ESTA versão do registro. Antes, um rascunho velho sobrescrevia
   // dados mais novos (ex.: DG45 marcado depois) e a cobrança se perdia.
   const assinaturaRegistro = registro
     ? JSON.stringify([registro.tipo, registro.data, registro.eguaId, registro.dados, registro.insumosUsados])
     : null;
-  const rascunhoBruto = carregarRascunho();
-  const rascunho = !rascunhoBruto ? null
-    : registro ? (rascunhoBruto.__base === assinaturaRegistro ? rascunhoBruto : null)
+  // Lido uma vez, ao abrir.
+  const [rascunho] = useState(() => {
     // Registro novo vindo da agenda/fatura (novoBase): não reaproveita rascunho
     // de outro registro (podia cair em outra égua/proprietário).
-    : (novoBase ? null : rascunhoBruto);
+    if (!registro && novoBase) return null;
+    const r = lerRascunho(chaveRascunho(modoInicial));
+    if (!r) return null;
+    if (registro) return r.__base === assinaturaRegistro ? r : null;
+    if (rascunhoServe(r, modoInicial)) return r;
+    // Rascunho de garanhão que ficou na chave das éguas (antes do seletor):
+    // passa para a chave do garanhão e o formulário abre limpo, em égua.
+    try {
+      if (!lerRascunho(chaveRascunho('garanhao')) && rascunhoServe(r, 'garanhao')) {
+        localStorage.setItem(chaveRascunho('garanhao'), JSON.stringify(r));
+      }
+      localStorage.removeItem(chaveRascunho(modoInicial));
+    } catch {}
+    return null;
+  });
 
   // Prioridade: editando um registro > rascunho > novoBase (agenda) > padrão vazio.
   const init = registro ? {
@@ -5162,12 +5185,13 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
     localId: novoBase?.localId || '',
   });
 
-  // Visita ou retorno agendado de um garanhão chega aqui como CF: num
-  // registro novo, troca pela coleta de sêmen (CF, IA etc. são de égua).
+  // Visita ou retorno agendado de um garanhão chega aqui como CF: no modo
+  // garanhão, troca pela coleta de sêmen (CF, IA etc. são de égua).
   const tipoInicial = (() => {
     const t = init.tipo || 'controle_folicular';
-    if (registro || TIPOS_GARANHAO.includes(t)) return t;
-    return ehGaranhao(eguasRepro.find(e => e.id === init.eguaId)) ? 'coleta_semen' : t;
+    if (registro) return t;
+    if (modoInicial === 'garanhao') return TIPOS_GARANHAO.includes(t) ? t : 'coleta_semen';
+    return t === 'coleta_semen' ? 'controle_folicular' : t;
   })();
   const [tipo, setTipo] = useState(tipoInicial);
   const [data, setData] = useState(init.data || hoje);
@@ -5181,8 +5205,11 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
   // Auto-save: grava rascunho no localStorage a cada mudança. Só depois de
   // uma alteração real do usuário (abrir e fechar não cria rascunho).
   const primeiraRenderRef = useRef(true);
+  const pularAutoSaveRef = useRef(false);
   useEffect(() => {
     if (primeiraRenderRef.current) { primeiraRenderRef.current = false; return; }
+    // Trocar entre Égua e Garanhão não é preenchimento: não grava rascunho.
+    if (pularAutoSaveRef.current) { pularAutoSaveRef.current = false; return; }
     try {
       localStorage.setItem(draftKey, JSON.stringify({
         tipo, data, eguaId, localId, dados, dataRetorno, insumosUsados,
@@ -5195,16 +5222,36 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
   const limparRascunho = () => { try { localStorage.removeItem(draftKey); } catch {}; setRascunhoIndicador(false); };
 
   const eguaSel = eguasRepro.find(e => e.id === eguaId);
-  const garanhaoSel = ehGaranhao(eguaSel);
 
-  // Coleta de sêmen é de garanhão; os outros tipos (menos o serviço
-  // avulso) são de égua. Trocar o tipo tira o animal que não serve.
+  // Os tipos mostrados já são os do modo (égua ou garanhão): o animal serve.
   const trocarTipo = (k) => {
     setTipo(k);
     setDados({});
-    if (!eguaSel) return;
-    const serve = k === 'coleta_semen' ? garanhaoSel : (k === 'servico_avulso' || !garanhaoSel);
-    if (!serve) setEguaId('');
+  };
+
+  // Égua ↔ Garanhão (só em registro novo). Cada modo tem o próprio
+  // rascunho: ao trocar, retoma o do outro modo, se houver.
+  const trocarModo = (m) => {
+    if (registro || m === modo) return;
+    const r = lerRascunho(chaveRascunho(m));
+    const salvo = r && rascunhoServe(r, m) ? r : null;
+    pularAutoSaveRef.current = true;
+    setModo(m);
+    if (salvo) {
+      setTipo(salvo.tipo);
+      setData(salvo.data || hoje);
+      setEguaId(salvo.eguaId || '');
+      setLocalId(salvo.localId || '');
+      setDados(salvo.dados || {});
+      setDataRetorno(salvo.dataRetorno || '');
+      setInsumosUsados(salvo.insumosUsados || []);
+    } else {
+      setTipo(m === 'garanhao' ? 'coleta_semen' : 'controle_folicular');
+      setDados({});
+      setDataRetorno('');
+      if (eguaSel && ehGaranhao(eguaSel) !== (m === 'garanhao')) setEguaId('');
+    }
+    setRascunhoIndicador(!!salvo);
   };
 
   // Se a égua tem local padrão, sugere ao selecionar
@@ -5256,7 +5303,9 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
           base = [...base, { insumoId: ob.insumoId, qtd: ob.qtd }];
         }
       }
-      return base;
+      // Nada mudou: devolve o mesmo array. Assim abrir e fechar o
+      // formulário não grava rascunho.
+      return base.length === prev.length && base.every((u, i) => u === prev[i]) ? prev : base;
     });
     obrigatoriosAnterioresRef.current = idsNovos;
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5411,22 +5460,40 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
 
   return (
     <Modal onClose={onCancel}>
-      <div style={{ fontFamily: 'var(--serif)', fontSize: 20, marginBottom: 14 }}>
-        {registro ? 'Editar registro' : 'Novo registro'}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', marginBottom: 14 }}>
+        <div style={{ fontFamily: 'var(--serif)', fontSize: 20 }}>
+          {registro ? 'Editar registro' : 'Novo registro'}
+        </div>
+        {/* Égua é o padrão da rotina; garanhão (coleta de sêmen) por aqui. */}
+        {!registro && (
+          <div role="group" aria-label="Registro de égua ou garanhão" style={{
+            display: 'flex', gap: 2, padding: 3, borderRadius: 10,
+            background: 'var(--soft)', border: '1px solid var(--line)',
+          }}>
+            {[['egua', 'Égua'], ['garanhao', 'Garanhão']].map(([m, rotulo]) => (
+              <button key={m} type="button" aria-pressed={modo === m} onClick={() => trocarModo(m)} style={{
+                padding: '6px 11px', borderRadius: 8, border: 'none',
+                background: modo === m ? 'var(--card)' : 'transparent',
+                boxShadow: modo === m ? '0 1px 2px rgba(0,0,0,0.12)' : 'none',
+                color: modo === m ? (m === 'garanhao' ? TIPO_META.coleta_semen.cor : 'var(--ink)') : 'var(--ink-3)',
+                fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'var(--sans)',
+              }}>{rotulo}</button>
+            ))}
+          </div>
+        )}
       </div>
 
-      {/* Tipo — filtra conforme categoria do animal selecionado.
+      {/* Tipo — conforme o modo e a categoria da égua.
           Garanhão: só Coleta de Sêmen e serviço avulso.
-          Receptora: oculta IA/CE, mostra Inovulação.
-          Outras éguas: mostra tudo exceto Inovulação e Coleta de Sêmen.
-          Sem animal escolhido: inclui a Coleta de Sêmen. */}
+          Égua: nunca a Coleta de Sêmen. Receptora: oculta IA/CE, mostra
+          Inovulação. Outras éguas: tudo menos Inovulação. */}
       <FormField label="Tipo de atividade">
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
           {Object.entries(TIPO_META)
             .filter(([k]) => {
               if (k === tipo) return true;
-              if (garanhaoSel) return TIPOS_GARANHAO.includes(k);
-              if (eguaSel && k === 'coleta_semen') return false;
+              if (modo === 'garanhao') return TIPOS_GARANHAO.includes(k);
+              if (k === 'coleta_semen') return false;
               const receptora = ehReceptora(eguaSel);
               if (receptora) return k !== 'inseminacao_artificial' && k !== 'transferencia_embriao';
               return k !== 'inovulacao_embriao';
@@ -5442,32 +5509,25 @@ function FormRegistroRepro({ registro, novoBase = null, eguasRepro, propRepro, l
         </div>
       </FormField>
 
-      {/* Animal + Data + Local. Coleta de sêmen → garanhões; serviço
-          avulso → éguas e garanhões; o resto → éguas. */}
+      {/* Animal + Data + Local. Modo garanhão → garanhões; égua → éguas. */}
       {(() => {
-        const ehColeta = tipo === 'coleta_semen';
+        const doGaranhao = modo === 'garanhao';
         const porNome = (a, b) => (a.nome || '').localeCompare(b.nome || '', 'pt');
-        const garanhoesLista = eguasRepro.filter(ehGaranhao).sort(porNome);
-        const eguasLista = eguasRepro.filter(e => !ehGaranhao(e)).sort(porNome);
-        const comGaranhoes = tipo === 'servico_avulso' && garanhoesLista.length > 0;
-        const noGrupo = (e) => (ehColeta ? ehGaranhao(e) : (tipo === 'servico_avulso' || !ehGaranhao(e)));
+        const lista = eguasRepro.filter(e => ehGaranhao(e) === doGaranhao).sort(porNome);
         // Registro antigo com animal de outro grupo continua aparecendo.
-        const foraDoGrupo = eguaSel && !noGrupo(eguaSel) ? [eguaSel] : [];
+        const foraDoGrupo = eguaSel && ehGaranhao(eguaSel) !== doGaranhao ? [eguaSel] : [];
         const opcao = (e) => {
           const prop = propRepro.find(p => (e.proprietarioIds || [e.proprietarioId]).includes(p.id));
           return <option key={e.id} value={e.id}>{e.nome}{prop ? ` · ${prop.nome}` : ''}</option>;
         };
         return (
-          <FormField label={ehColeta ? 'Garanhão *' : (comGaranhoes ? 'Égua ou garanhão *' : 'Égua *')}>
+          <FormField label={doGaranhao ? 'Garanhão *' : 'Égua *'}>
             <select value={eguaId} onChange={e => setEguaId(e.target.value)} style={inputStyle}>
               <option value="">— Selecionar —</option>
               {foraDoGrupo.map(opcao)}
-              {ehColeta && garanhoesLista.map(opcao)}
-              {comGaranhoes && <optgroup label="Éguas">{eguasLista.map(opcao)}</optgroup>}
-              {comGaranhoes && <optgroup label="Garanhões">{garanhoesLista.map(opcao)}</optgroup>}
-              {!ehColeta && !comGaranhoes && eguasLista.map(opcao)}
+              {lista.map(opcao)}
             </select>
-            {ehColeta && garanhoesLista.length === 0 && (
+            {doGaranhao && lista.length === 0 && (
               <div style={{ fontSize: 11, color: '#b45309', marginTop: 6 }}>
                 Nenhum garanhão cadastrado. Cadastre em Cadastros → Garanhões.
               </div>
