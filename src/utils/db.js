@@ -90,11 +90,20 @@ export const fromDbVetExterno = r => ({
   // Carolina) na visita → Epona 100%; externos participam → Epona 50% +
   // externos dividem 50%.
   internoEpona: !!r.interno_epona,
+  // Residente contratada (salário fixo, ex.: Laura): na divisão das faturas
+  // só o km das visitas é dela; o resto fica com a Epona.
+  residente: !!r.residente,
+  // Coluna nova (migration_vet_residente.sql): o banco já a tem?
+  temColunaResidente: Object.prototype.hasOwnProperty.call(r, 'residente'),
 });
 export const toDbVetExterno = v => ({
   id: v.id, nome: v.nome, cor: v.cor || '#7c2d8c',
   ativo: v.ativo !== false,
   interno_epona: !!v.internoEpona,
+  // Só vai no payload quando o banco já tem a coluna ou quando a vet é
+  // residente: assim editar os outros vets continua funcionando antes de
+  // rodar a migração.
+  ...((v.residente || v.temColunaResidente) ? { residente: !!v.residente } : {}),
 });
 
 // ── Local do Repro (haras de terceiros que a equipe atende) ─

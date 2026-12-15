@@ -819,6 +819,9 @@ export function calcFaturasExternas(ref, deps) {
 //   Transporte    → 100% vet que registrou (Motoboy, Frete)
 //   Assessoria    → só Epona interno (Alexandre/Carolina) → 100% Epona
 //                 → vet externo participa → Epona 50% + externos dividem 50%
+//   Vet residente (salário fixo, ex.: Laura) → só o km das visitas dela é
+//                   dela; procedimentos, resultados, avulsos (inclusive
+//                   transporte), materiais e assessoria ficam 100% Epona
 // Retorna: { epona: n, porVet: { [vetId]: n } }
 // vetsExternos passado opcionalmente pra determinar interno_epona na regra
 // de assessoria. Se não passar, assume que todos participantes contam
@@ -836,39 +839,46 @@ export function dividirFatura(fatura, vetsExternos = []) {
     const k = vetId || '__sem_vet__';
     acc.porVet[k] = (acc.porVet[k] || 0) + v;
   };
+  // Vet residente: o que seria dela (exceto km) vai inteiro para a Epona.
+  const residentes = new Set(vetsExternos.filter(v => v.residente).map(v => v.id));
+  const ehResidente = (vetId) => !!vetId && residentes.has(vetId);
   // Insumos → Epona até setembro/2026; depois, vet que registrou. Linha
   // agrupada ("Descartáveis") traz as linhas originais em `detalhe`.
   const linhasInsumo = (fatura.insumosLinhas || []).flatMap(l => (l.agrupado ? (l.detalhe || []) : [l]));
   for (const l of linhasInsumo) {
-    if ((l.data || '') >= INICIO_INSUMOS_DO_VET && l.vetId !== undefined) addVet(l.vetId, l.valor);
+    if ((l.data || '') >= INICIO_INSUMOS_DO_VET && l.vetId !== undefined && !ehResidente(l.vetId)) addVet(l.vetId, l.valor);
     else acc.epona += l.valor;
   }
-  // Visitas → vet
+  // Visitas (km) → vet, inclusive a residente
   for (const l of fatura.visitasLinhas) addVet(l.vetId, l.valor);
   // Procedimentos IA/TE → 70/30
   for (const l of fatura.procedimentosLinhas) {
+    if (ehResidente(l.vetId)) { acc.epona += l.valor; continue; }
     addVet(l.vetId, l.valor * 0.7);
     acc.epona += l.valor * 0.3;
   }
   // Outros procedimentos → 70/30 desde out/2026 (antes, 100% vet).
   // Transporte continua 100% vet.
   for (const l of fatura.avulsosLinhas) {
-    if ((l.data || '') >= INICIO_PROCEDIMENTOS_70_30 && l.categoria !== 'transporte') {
+    if (ehResidente(l.vetId)) acc.epona += l.valor;
+    else if ((l.data || '') >= INICIO_PROCEDIMENTOS_70_30 && l.categoria !== 'transporte') {
       addVet(l.vetId, l.valor * 0.7);
       acc.epona += l.valor * 0.3;
     } else addVet(l.vetId, l.valor);
   }
   // Resultado → 50/50 (vet inseminou / Epona)
   for (const l of fatura.resultadosLinhas) {
+    if (ehResidente(l.vetIdInsem)) { acc.epona += l.valor; continue; }
     addVet(l.vetIdInsem, l.valor * 0.5);
     acc.epona += l.valor * 0.5;
   }
-  // Assessoria clínica → regra especial.
+  // Assessoria clínica → regra especial. Residente conta como da casa: não
+  // entra na parte dos externos.
   for (const l of (fatura.assessoriasLinhas || [])) {
     const participantes = (l.vetsParticipantes || [])
       .map(id => vetsExternos.find(v => v.id === id))
       .filter(Boolean);
-    const externos = participantes.filter(v => !v.internoEpona);
+    const externos = participantes.filter(v => !v.internoEpona && !v.residente);
     if (externos.length === 0) {
       // Só Epona interno (ou ninguém): 100% Epona
       acc.epona += l.valor;

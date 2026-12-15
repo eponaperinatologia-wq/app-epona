@@ -24,6 +24,9 @@ export function CadVetsExternosScreen({
   const [nome, setNome] = useState('');
   const [cor, setCor] = useState(CORES_SUGERIDAS[0]);
   const [ativo, setAtivo] = useState(true);
+  // Residente contratada (salário fixo): na divisão das faturas só recebe o
+  // km das visitas; procedimentos, resultados e materiais ficam com a Epona.
+  const [residente, setResidente] = useState(false);
 
   // Form de credencial (login + senha padrão)
   const [showCredForm, setShowCredForm] = useState(false);
@@ -43,6 +46,7 @@ export function CadVetsExternosScreen({
     setNome('');
     setCor(CORES_SUGERIDAS[0]);
     setAtivo(true);
+    setResidente(false);
     setShowForm(true);
   };
 
@@ -51,15 +55,16 @@ export function CadVetsExternosScreen({
     setNome(v.nome);
     setCor(v.cor || CORES_SUGERIDAS[0]);
     setAtivo(v.ativo !== false);
+    setResidente(!!v.residente);
     setShowForm(true);
   };
 
   const salvarBasico = () => {
     if (!nome.trim()) return;
     if (editId) {
-      updateVetExterno(editId, { nome: nome.trim(), cor, ativo });
+      updateVetExterno(editId, { nome: nome.trim(), cor, ativo, residente });
     } else {
-      addVetExterno({ nome: nome.trim(), cor, ativo });
+      addVetExterno({ nome: nome.trim(), cor, ativo, residente });
     }
     setShowForm(false);
   };
@@ -169,6 +174,11 @@ export function CadVetsExternosScreen({
                   ) : 'Sem acesso configurado'}
                   {v.ativo === false && <span style={{ marginLeft: 6, color: '#dc2626' }}>· inativo</span>}
                 </div>
+                {v.residente && (
+                  <div style={{ fontSize: 11, color: '#7c2d8c', marginTop: 3, fontWeight: 600 }}>
+                    Residente · salário fixo, na divisão só o km
+                  </div>
+                )}
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6 }}>
@@ -223,6 +233,15 @@ export function CadVetsExternosScreen({
               <span style={{ fontSize: 14, color: 'var(--ink)' }}>Vet ativo (permite login)</span>
             </div>
           )}
+          <label style={{ marginBottom: 14, display: 'flex', alignItems: 'flex-start', gap: 8, cursor: 'pointer' }}>
+            <input type="checkbox" checked={residente} onChange={e => setResidente(e.target.checked)} style={{ width: 18, height: 18, marginTop: 1, flexShrink: 0 }} />
+            <span>
+              <span style={{ display: 'block', fontSize: 14, color: 'var(--ink)' }}>Residente contratada (salário fixo)</span>
+              <span style={{ display: 'block', fontSize: 12, color: 'var(--ink-3)', marginTop: 2, lineHeight: 1.4 }}>
+                Na divisão das faturas só recebe o km das visitas. Procedimentos, resultados e materiais que ela usar ficam com a Epona.
+              </span>
+            </span>
+          </label>
           <div style={{ display: 'flex', gap: 8 }}>
             <button onClick={() => setShowForm(false)} style={{ flex: 1, padding: '11px', borderRadius: 10, border: '1px solid var(--line)', background: 'var(--card)', color: 'var(--ink-2)', fontSize: 13, fontWeight: 600, cursor: 'pointer', fontFamily: 'var(--sans)' }}>Cancelar</button>
             <button onClick={salvarBasico} disabled={!nome.trim()} style={{ flex: 2, padding: '11px', borderRadius: 10, border: 'none', background: '#7c2d8c', color: '#fff', fontSize: 13, fontWeight: 700, cursor: nome.trim() ? 'pointer' : 'default', fontFamily: 'var(--sans)', opacity: nome.trim() ? 1 : 0.5 }}>{editId ? 'Salvar' : 'Criar'}</button>
