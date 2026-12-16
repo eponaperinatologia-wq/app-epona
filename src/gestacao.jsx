@@ -1,5 +1,6 @@
 // gestacao.jsx — Gestação e Partos: gestantes, detalhe e acompanhamento mensal
 import React, { useState, useMemo, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { Icon } from './icons';
 import { norm, addDescartaveis } from './data';
 import { TopBar } from './screens';
@@ -1418,40 +1419,50 @@ function RegistrarSinistro({ c, updateCavalo, aoRegistrar, alteracoesNaoSalvas =
 
   return (
     <>
-      <div style={{ textAlign:'center', padding:'4px 0 14px' }}>
+      {/* Folga extra embaixo: é o último item da aba e não pode encostar
+          na barra inferior do app. */}
+      <div style={{ textAlign:'center', padding:'4px 0 28px' }}>
         <button onClick={abrir} style={{ background:'none', border:'none', padding:'10px 14px', color:'var(--ink-3)', textDecoration:'underline', fontSize:12, cursor:'pointer', fontFamily:'var(--sans)' }}>
           Registrar sinistro (aborto ou natimorto)
         </button>
       </div>
 
-      {aberto && (
-        // Tocar no fundo NÃO fecha: no iPhone é o gesto de baixar o teclado,
-        // e fechar aqui apagaria o que já foi digitado.
-        <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.45)', zIndex:1000, display:'flex', alignItems:'flex-end', justifyContent:'center' }}>
-          <div role="dialog" aria-label="Registrar sinistro" style={{ background:'var(--card)', width:'100%', maxWidth:520, maxHeight:'90vh', overflowY:'auto', borderRadius:'16px 16px 0 0', padding:'18px 18px 28px', boxSizing:'border-box' }}>
-            <div style={{ fontSize:17, fontWeight:700, color:'var(--ink)' }}>Registrar sinistro · {c.nome}</div>
-            <div style={{ fontSize:12, color:'var(--ink-3)', marginTop:6, lineHeight:1.45 }}>
-              Encerra a gestação: {c.nome} sai da lista de gestantes e passa a constar como vazia. Os dados da gestação (cobrição, pai e acompanhamento) ficam salvos no histórico gestacional, na ficha da égua. Se for lançado por engano, dá para desfazer por lá.
+      {/* A janela vai direto para o <body>. Dentro da área rolável do app,
+          o iPhone a desenhava por baixo da barra inferior e o botão de
+          confirmar ficava inacessível. Os botões ficam num rodapé fixo da
+          janela: só os campos rolam, os botões estão sempre à vista.
+          Tocar no fundo NÃO fecha: no iPhone é o gesto de baixar o teclado,
+          e fechar aqui apagaria o que já foi digitado. */}
+      {aberto && createPortal(
+        <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.45)', zIndex:10000, display:'flex', alignItems:'flex-end', justifyContent:'center', fontFamily:'var(--sans)' }}>
+          <div role="dialog" aria-modal="true" aria-label="Registrar sinistro" style={{ background:'var(--card)', width:'100%', maxWidth:520, maxHeight:'92%', display:'flex', flexDirection:'column', borderRadius:'16px 16px 0 0', boxSizing:'border-box', boxShadow:'0 -4px 32px rgba(0,0,0,0.14)' }}>
+            <div style={{ flex:'1 1 auto', minHeight:0, overflowY:'auto', overscrollBehavior:'contain', padding:'18px 18px 12px' }}>
+              <div style={{ fontSize:17, fontWeight:700, color:'var(--ink)' }}>Registrar sinistro · {c.nome}</div>
+              <div style={{ fontSize:12, color:'var(--ink-3)', marginTop:6, lineHeight:1.45 }}>
+                Encerra a gestação: {c.nome} sai da lista de gestantes e passa a constar como vazia. Os dados da gestação (cobrição, pai e acompanhamento) ficam salvos no histórico gestacional, na ficha da égua. Se for lançado por engano, dá para desfazer por lá.
+              </div>
+
+              <CamposSinistro
+                tipo={tipo} setTipo={setTipo} data={data} setData={setData}
+                suspeita={suspeita} setSuspeita={setSuspeita}
+                diagnostico={diagnostico} setDiagnostico={setDiagnostico}
+                observacoes={observacoes} setObservacoes={setObservacoes}
+                dataCobricao={c.gestacao?.dataCobricao} hoje={hoje}
+              />
             </div>
 
-            <CamposSinistro
-              tipo={tipo} setTipo={setTipo} data={data} setData={setData}
-              suspeita={suspeita} setSuspeita={setSuspeita}
-              diagnostico={diagnostico} setDiagnostico={setDiagnostico}
-              observacoes={observacoes} setObservacoes={setObservacoes}
-              dataCobricao={c.gestacao?.dataCobricao} hoje={hoje}
-            />
-
-            {erro && <div style={{ fontSize:12, color:'#b91c1c', marginTop:10 }}>{erro}</div>}
-
-            <div style={{ display:'flex', gap:10, marginTop:18 }}>
-              <button onClick={() => setAberto(false)} style={{ flex:1, padding:'12px', borderRadius:12, border:'1px solid var(--line)', background:'var(--card)', color:'var(--ink-2)', fontSize:14, fontWeight:600, cursor:'pointer', fontFamily:'var(--sans)' }}>Cancelar</button>
-              <button onClick={confirmar} disabled={!!erro} style={{ flex:1, padding:'12px', borderRadius:12, border:'none', background: erro ? 'var(--line)' : '#991b1b', color: erro ? 'var(--ink-3)' : '#fff', fontSize:14, fontWeight:700, cursor: erro ? 'default' : 'pointer', fontFamily:'var(--sans)' }}>
-                Registrar sinistro
-              </button>
+            <div style={{ flexShrink:0, borderTop:'1px solid var(--line)', padding:'12px 18px calc(16px + env(safe-area-inset-bottom, 0px))' }}>
+              {erro && <div style={{ fontSize:12, color:'#b91c1c', marginBottom:10 }}>{erro}</div>}
+              <div style={{ display:'flex', gap:10 }}>
+                <button onClick={() => setAberto(false)} style={{ flex:1, padding:'12px', borderRadius:12, border:'1px solid var(--line)', background:'var(--card)', color:'var(--ink-2)', fontSize:14, fontWeight:600, cursor:'pointer', fontFamily:'var(--sans)' }}>Cancelar</button>
+                <button onClick={confirmar} disabled={!!erro} style={{ flex:1, padding:'12px', borderRadius:12, border:'none', background: erro ? 'var(--line)' : '#991b1b', color: erro ? 'var(--ink-3)' : '#fff', fontSize:14, fontWeight:700, cursor: erro ? 'default' : 'pointer', fontFamily:'var(--sans)' }}>
+                  Registrar sinistro
+                </button>
+              </div>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </>
   );
