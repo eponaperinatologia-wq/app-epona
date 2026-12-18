@@ -15,6 +15,7 @@ import { PartoDetalheScreen } from './partos';
 import { VeterinariaScreen } from './veterinaria';
 import { NutricionalScreen } from './nutricional';
 import { SwitcherContas } from './multiSessionUi';
+import { SaudacaoNatal } from './natal';
 import { fromDbCavalo, fromDbMovimentacao } from './utils/db';
 
 // ─────────────────────────────────────────────────────────────
@@ -78,6 +79,7 @@ function ProprietarioHome({
       </div>
       <div style={{ fontFamily: 'var(--serif)', fontSize: 28, color: 'var(--ink)', letterSpacing: '-0.01em', lineHeight: 1.1, marginBottom: 22 }}>
         {saudacao}, {nome}.
+        <SaudacaoNatal style={{ marginTop: 8 }} />
       </div>
 
       {/* Stats do dia */}

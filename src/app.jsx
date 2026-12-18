@@ -14,6 +14,7 @@ import {
 import { isProprietarioProprio } from './utils/empresa';
 import { cobrancasPendentes } from './utils/cobrancasRepro';
 import { TIPO_BOTIJAO, TIPO_PALHETA_BOTIJAO, TIPO_MOVIMENTO_BOTIJAO, fromDbBotijaoRepro, toDbBotijaoRepro, dadosIaApagada } from './botijao-repro';
+import { DecoracaoNatal } from './natal';
 // Cobranças de reprodução/parto que nunca foram lançadas: recupera a partir
 // desta data (faturas de setembro/2026 em diante).
 const COBRANCAS_PENDENTES_DESDE = '2026-09-01';
@@ -3004,6 +3005,7 @@ const loadAllData = async (user = currentUser) => {
         maxWidth: 480, margin: '0 auto',
       }}>
           <DecoracaoHalloween />
+          <DecoracaoNatal />
           {currentUser && !loading && !isProprietario && !isRepro && (
             <div style={{
               display: 'flex', justifyContent: 'flex-end', alignItems: 'center',

@@ -8,6 +8,7 @@ import { kgPorSacoDe } from './utils/pedidoRacao';
 // Import circular com gestacao.jsx (que importa TopBar daqui): seguro porque
 // os dois lados só usam o que importam ao renderizar, nunca no carregamento.
 import { HistoricoGestacional } from './gestacao';
+import { GorroNatal, SaudacaoNatal } from './natal';
 import { criarCredencialProprietario } from './auth-proprietario';
 import {
   CAVALOS, PROPRIETARIOS, INSUMOS, CATEGORIAS_CAVALO, CATEGORIAS_INSUMOS,
@@ -1038,7 +1039,10 @@ const HomeScreen = ({ registros, setScreen, density, avisos = AVISOS, atividades
   return (
     <div style={{ paddingBottom: 90 }}>
       <div style={{ padding: '12px 20px 0', display: 'flex', alignItems: 'center', gap: 10 }}>
-        <img src="assets/logo-epona.png" style={{ width: 28, height: 28, objectFit: 'contain' }} alt="" />
+        <div style={{ position: 'relative', width: 28, height: 28, flexShrink: 0 }}>
+          <img src="assets/logo-epona.png" style={{ width: 28, height: 28, objectFit: 'contain', display: 'block' }} alt="" />
+          <GorroNatal style={{ top: -4, left: 8, width: 15, transform: 'rotate(10deg)' }} />
+        </div>
         <div style={{ fontFamily: 'var(--serif)', fontSize: 17, color: 'var(--accent)', letterSpacing: '0.04em' }}>EPONA</div>
         <div style={{ flex: 1 }} />
         <button onClick={() => setScreen('avisos')} style={{
@@ -1065,6 +1069,7 @@ const HomeScreen = ({ registros, setScreen, density, avisos = AVISOS, atividades
           fontFamily: 'var(--serif)', fontWeight: 400, fontSize: 30, lineHeight: 1.1,
           margin: '6px 0 0', color: 'var(--ink)', letterSpacing: '-0.01em',
         }}>{getSaudacao()}, {currentUser ? currentUser.nome.split(' ')[0] : 'bem-vindo'}.</h1>
+        <SaudacaoNatal style={{ marginTop: 6 }} />
       </div>
 
       {/* Stats */}

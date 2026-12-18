@@ -10,6 +10,7 @@ import { calcFaturaRepro, calcFaturasExternas, dividirFatura, servicosPadrao, se
 import { gerarPdfFaturaRepro, nomePdfFaturaRepro } from './utils/pdfFaturaRepro';
 import { sendPush } from './utils/push';
 import { SwitcherContas } from './multiSessionUi';
+import { SaudacaoNatal } from './natal';
 import { VeterinariaScreen } from './veterinaria';
 import { ReproOrcamentos } from './orcamentos-repro';
 import { ReproGenealogico, RegistroInspecaoModal } from './genealogico-repro';
@@ -170,6 +171,7 @@ function ReproHome({
         <div>
           <div style={{ fontFamily: 'var(--serif)', fontSize: 24, color: 'var(--ink)' }}>{saudacao}, {nome}.</div>
           <div style={{ fontSize: 12, color: 'var(--ink-3)', marginTop: 2 }}>Epona Repro Team</div>
+          <SaudacaoNatal style={{ marginTop: 6 }} />
         </div>
         <button
           onClick={() => { setTab('conta'); setScreen('repro-conta'); }}

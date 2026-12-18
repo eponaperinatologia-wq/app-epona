@@ -4,6 +4,7 @@ import logoEpona from './assets/logo-epona.png';
 import { loginProprietario } from './auth-proprietario';
 import { loginVetExterno } from './auth-vet-externo';
 import { entrar, listaEquipe } from './auth-conta';
+import { GorroNatal } from './natal';
 
 export const ROLE_LABELS = {
   admin: 'Administrador',
@@ -113,8 +114,9 @@ export function LoginScreen({ onLogin, onCancelAddAccount = null, aviso = '' }) 
     }}>
       {/* Branding */}
       <div style={{ textAlign: 'center', marginBottom: 36 }}>
-        <div style={{ margin: '0 auto 14px', width: 80, height: 80 }}>
+        <div style={{ margin: '0 auto 14px', width: 80, height: 80, position: 'relative' }}>
           <img src={logoEpona} alt="Epona" style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+          <GorroNatal style={{ top: -9, left: 24, width: 40, transform: 'rotate(10deg)' }} />
         </div>
         <div style={{ fontFamily: 'var(--serif)', fontSize: 28, color: 'var(--ink)', letterSpacing: '-0.01em' }}>
           Epona
