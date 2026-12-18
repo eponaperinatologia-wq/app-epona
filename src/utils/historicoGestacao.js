@@ -118,6 +118,66 @@ export function listarHistoricoGestacoes(cavalos, { proprietarios = [], busca = 
   return filtrados.sort((a, b) => ref(b).localeCompare(ref(a)) || String(a.cavalo.nome || '').localeCompare(String(b.cavalo.nome || ''), 'pt'));
 }
 
+// ── Acompanhamento da gestação concluída (editável, como na gestante) ──
+
+// Meses 0–2: palpações ({ palpacoes: [...] }); 3–11: ultrassom.
+const MESES_PALPACAO = new Set([0, 1, 2]);
+
+// Mês com algum dado de verdade (mesma regra da aba Acompanhamento).
+export function mesTemDados(mes, d) {
+  if (!d) return false;
+  if (MESES_PALPACAO.has(mes)) return Array.isArray(d.palpacoes) && d.palpacoes.some(pp => pp && Object.values(pp).some(v => v && v !== ''));
+  return Object.values(d).some(v => v && v !== '');
+}
+
+export function mesesComDadosHistorico(h) {
+  const acomp = h?.gestacaoCompleta?.acompanhamento || {};
+  return Object.keys(acomp)
+    .map(k => parseInt(k, 10))
+    .filter(k => Number.isInteger(k) && k >= 0 && k <= 11 && mesTemDados(k, acomp[k]))
+    .sort((a, b) => a - b);
+}
+
+// Meses que o acordeão mostra: do 0º até o mês em que a gestação terminou
+// (mesma conta de mês da gestante: dias / 30, no máximo 11). Num aborto de
+// 92 dias não faz sentido oferecer o 9º mês. Sem data de cobertura, os 12
+// meses. Mês com dado registrado depois do fim continua aparecendo.
+export function mesesDoAcompanhamentoHistorico(h) {
+  const { dias } = periodoGestacional(h);
+  const ultimo = dias != null ? Math.min(Math.floor(dias / 30), 11) : 11;
+  const comDados = mesesComDadosHistorico(h);
+  const ate = Math.max(ultimo, comDados.length ? comDados[comDados.length - 1] : 0);
+  return Array.from({ length: ate + 1 }, (_, i) => i);
+}
+
+// Salva um mês do acompanhamento dentro do histórico, em
+// gestacaoCompleta.acompanhamento (que é o que volta se o registro for
+// desfeito). No 4º mês a sexagem também muda, no item e na gestação
+// guardada. Se a gestação guardada estiver vazia, recebe a cobertura, o pai
+// e a sexagem do item, para que um "desfazer" não devolva uma gestação sem
+// data de cobertura.
+export function editarAcompanhamentoHistorico(c, indice, mes, dados, { sexagem } = {}) {
+  const hist = lista(c?.historicoGestacional);
+  const h = hist[indice];
+  if (!h) return { erro: 'Registro não encontrado.' };
+  const m = Number(mes);
+  if (!Number.isInteger(m) || m < 0 || m > 11) return { erro: 'Mês inválido.' };
+  const gc = h.gestacaoCompleta || {};
+  const novaGc = {
+    dataCobricao: h.dataCobricao || '',
+    pai: h.pai || '',
+    sexagem: h.sexagem || null,
+    ...gc,
+    acompanhamento: { ...(gc.acompanhamento || {}), [m]: dados || {} },
+  };
+  const novo = { ...h, gestacaoCompleta: novaGc };
+  if (m === 4 && sexagem !== undefined) {
+    novo.sexagem = sexagem || null;
+    novaGc.sexagem = sexagem || null;
+  }
+  return { patch: { historicoGestacional: hist.map((x, i) => (i === indice ? novo : x)) } };
+}
+
 // "Mais observações": anotações livres feitas depois, no histórico.
 export function editarAnotacoesHistorico(c, indice, texto, { agora = new Date().toISOString() } = {}) {
   const hist = lista(c?.historicoGestacional);
@@ -128,6 +188,15 @@ export function editarAnotacoesHistorico(c, indice, texto, { agora = new Date().
       historicoGestacional: hist.map((h, i) => (i === indice ? { ...h, anotacoes, anotacoesEm: agora } : h)),
     },
   };
+}
+
+// Nome(s) do(s) proprietário(s) da égua (cabeçalho do PDF).
+export function nomesProprietarios(c, proprietarios) {
+  const ids = lista(c?.proprietarioIds).length ? c.proprietarioIds : [c?.proprietarioId];
+  return ids
+    .map(id => lista(proprietarios).find(p => p.id === id)?.nome)
+    .filter(Boolean)
+    .join(', ');
 }
 
 // Registro do parto ligado a um item do histórico: pelo potro, senão pela
