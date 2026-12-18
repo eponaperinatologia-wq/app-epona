@@ -6,10 +6,11 @@
 // gestantes. Aqui ficam: o arquivamento no registro do parto, a lista do
 // histórico de todas as éguas, o período gestacional, as anotações feitas
 // depois ("mais observações") e as linhas do relatório do parto.
-import { DESFECHOS, diffDias, previsao330, temGestacaoAtiva } from './desfechoGestacao';
+import { DESFECHOS, diffDias, previsao330, temGestacaoAtiva, hojeIso, anotacoesDaGestacao } from './desfechoGestacao';
 
 const lista = (x) => (Array.isArray(x) ? x : []);
 const norm = (s) => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const dataValida = (s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + 'T12:00:00'));
 
 // ── Parto: arquivar a gestação e tirar a égua das gestantes ──────────
 
@@ -40,6 +41,7 @@ export function arquivarGestacaoNoParto(egua, { data, potroId } = {}, { agora = 
         potroId: potroId || null,
         gestacaoCompleta: egua.gestacao || {},
         registradoEm: agora,
+        ...anotacoesDaGestacao(g),
       },
     ],
   };
@@ -62,15 +64,77 @@ export function corrigirGestanteAposParto(c) {
   return presaComoGestanteAposParto(c) ? categoriasAposParto(c) : null;
 }
 
+// ── Gestantes no haras e fora do haras ───────────────────────────────
+
+// Gestante da lista de Gestações: categoria "Gestante" (a principal ou na
+// lista de categorias), menos a égua presa como gestante por um parto antigo.
+export function ehGestante(c) {
+  if (!c) return false;
+  const marcada = c.categoria === 'Gestante' || lista(c.categorias).includes('Gestante');
+  return marcada && !presaComoGestanteAposParto(c);
+}
+
+// Fora do haras: saída registrada (Movimentar animal → Saída). A entrada de
+// volta limpa os dois campos.
+export const foraDoHaras = (c) => !!c && (c.presente === false || !!c.dataSaida);
+
+// A aba Gestações e o card do hub listam e contam só as gestantes que estão
+// no haras. Quem pariu vai para o Histórico; quem saiu do haras ainda
+// gestante também, no acordeão "Éguas fora do haras".
+export const gestantesNoHaras = (cavalos) => lista(cavalos).filter(c => ehGestante(c) && !foraDoHaras(c));
+export const gestantesForaDoHaras = (cavalos) => lista(cavalos).filter(c => ehGestante(c) && foraDoHaras(c));
+
+// A gestação de uma égua que saiu do haras continua em c.gestacao (se ela
+// voltar, volta para a lista de gestantes com tudo). No Histórico ela
+// aparece no formato de um item do histórico, com a saída no lugar do fim.
+export function entradaGestacaoFora(c) {
+  const g = c?.gestacao || {};
+  return {
+    fora: true,
+    dataCobricao: g.dataCobricao || null,
+    dataPrevisao: previsao330(g.dataCobricao),
+    pai: g.pai || '',
+    sexagem: g.sexagem || null,
+    dataSaida: c?.dataSaida || null,
+    gestacaoCompleta: g,
+    anotacoes: g.anotacoes || '',
+    anotacoesEm: g.anotacoesEm || null,
+  };
+}
+
+// Acordeão "Éguas fora do haras" do Histórico: a saída mais recente
+// primeiro. A busca olha égua, garanhão, mãe biológica e proprietário.
+export function listarGestantesForaDoHaras(cavalos, { proprietarios = [], busca = '' } = {}) {
+  const itens = gestantesForaDoHaras(cavalos).map(c => {
+    const entrada = entradaGestacaoFora(c);
+    return {
+      chave: c.id,
+      cavalo: c,
+      entrada,
+      tipo: 'fora',
+      ...periodoGestacional(entrada),
+      ...cruzamentoDoHistorico(entrada, c),
+      proprietario: lista(proprietarios).find(p => p.id === c.proprietarioId) || null,
+    };
+  });
+  const q = norm(busca);
+  const filtrados = q
+    ? itens.filter(it => [it.cavalo.nome, it.pai, it.maeBiologica, it.proprietario?.nome].some(s => norm(s).includes(q)))
+    : itens;
+  return filtrados.sort((a, b) => String(b.entrada.dataSaida || '').localeCompare(String(a.entrada.dataSaida || ''))
+    || String(a.cavalo.nome || '').localeCompare(String(b.cavalo.nome || ''), 'pt'));
+}
+
 // ── Leitura do histórico ─────────────────────────────────────────────
 
 export const tipoDoHistorico = (h) => (DESFECHOS[h?.desfecho] ? h.desfecho : (h?.dataParto ? 'parto' : 'concluida'));
 
-// Período gestacional: da cobrição até o parto (ou o aborto/natimorto).
+// Período gestacional: da cobrição até o parto (ou o aborto/natimorto; na
+// égua fora do haras, até a saída).
 // difPrevisao > 0: terminou depois da previsão (cobrição + 330 dias);
 // < 0: antes; 0: no dia previsto.
 export function periodoGestacional(h) {
-  const dataFim = h?.dataParto || h?.dataDesfecho || null;
+  const dataFim = h?.dataParto || h?.dataDesfecho || h?.dataSaida || null;
   const calculado = Number.isFinite(h?.diasGestacao) ? h.diasGestacao : diffDias(h?.dataCobricao, dataFim);
   const dias = calculado != null && calculado >= 0 ? calculado : null;
   const previsao = h?.dataPrevisao || previsao330(h?.dataCobricao);
@@ -176,6 +240,37 @@ export function editarAcompanhamentoHistorico(c, indice, mes, dados, { sexagem }
     novaGc.sexagem = sexagem || null;
   }
   return { patch: { historicoGestacional: hist.map((x, i) => (i === indice ? novo : x)) } };
+}
+
+// ── Égua fora do haras: edição da gestação em andamento ──────────────
+// As correções vão para c.gestacao, como na tela da gestante.
+
+// Um mês do acompanhamento (no 4º mês, também a sexagem).
+export function editarAcompanhamentoGestacao(c, mes, dados, { sexagem } = {}) {
+  if (!c) return { erro: 'Égua não encontrada.' };
+  const m = Number(mes);
+  if (!Number.isInteger(m) || m < 0 || m > 11) return { erro: 'Mês inválido.' };
+  const g = c.gestacao || {};
+  const nova = { ...g, acompanhamento: { ...(g.acompanhamento || {}), [m]: dados || {} } };
+  if (m === 4 && sexagem !== undefined) nova.sexagem = sexagem || null;
+  return { patch: { gestacao: nova } };
+}
+
+// Data de cobertura e garanhão.
+export function editarCoberturaGestacao(c, { dataCobricao, pai } = {}, { hoje = hojeIso() } = {}) {
+  if (!c) return { erro: 'Égua não encontrada.' };
+  const data = String(dataCobricao || '').trim();
+  if (!data) return { erro: 'Informe a data de cobertura.' };
+  if (!dataValida(data)) return { erro: 'Data de cobertura inválida.' };
+  if (data > hoje) return { erro: 'A data de cobertura não pode ser no futuro.' };
+  return { patch: { gestacao: { ...(c.gestacao || {}), dataCobricao: data, pai: String(pai || '').trim() } } };
+}
+
+// "Mais observações" da égua fora do haras.
+export function editarAnotacoesGestacao(c, texto, { agora = new Date().toISOString() } = {}) {
+  if (!c) return { erro: 'Égua não encontrada.' };
+  const anotacoes = String(texto || '').trim();
+  return { patch: { gestacao: { ...(c.gestacao || {}), anotacoes, anotacoesEm: agora } } };
 }
 
 // "Mais observações": anotações livres feitas depois, no histórico.

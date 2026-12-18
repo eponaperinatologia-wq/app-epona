@@ -5,7 +5,7 @@ import { Icon } from './icons';
 import { norm, addDescartaveis } from './data';
 import { TopBar } from './screens';
 import { DESFECHOS, temGestacaoAtiva, validarDesfecho, encerrarGestacao, editarSinistro, podeDesfazer, desfazerDesfecho, diffDias, hojeIso } from './utils/desfechoGestacao';
-import { listarHistoricoGestacoes, periodoGestacional, cruzamentoDoHistorico, partoDoHistorico, editarAnotacoesHistorico, avaliacaoNeonatal, presaComoGestanteAposParto, corrigirGestanteAposParto, mesTemDados, mesesComDadosHistorico, mesesDoAcompanhamentoHistorico, editarAcompanhamentoHistorico, nomesProprietarios } from './utils/historicoGestacao';
+import { listarHistoricoGestacoes, periodoGestacional, cruzamentoDoHistorico, partoDoHistorico, editarAnotacoesHistorico, avaliacaoNeonatal, corrigirGestanteAposParto, mesTemDados, mesesComDadosHistorico, mesesDoAcompanhamentoHistorico, editarAcompanhamentoHistorico, nomesProprietarios, ehGestante, foraDoHaras, gestantesNoHaras, entradaGestacaoFora, listarGestantesForaDoHaras, editarAcompanhamentoGestacao, editarCoberturaGestacao, editarAnotacoesGestacao } from './utils/historicoGestacao';
 import { calcAgendaVac, calcAgendaVerm } from './veterinaria';
 import { gerarPdfGestacaoDoElemento, nomePdfGestacao, nomePdfHistoricoGestacao } from './utils/pdfGestacao';
 
@@ -567,6 +567,13 @@ export function GestacaoPartosScreen({
   const [busca, setBusca] = useState('');
   // Item do histórico aberto: "cavaloId:indice".
   const [histSel, setHistSel] = useState(null);
+  // Égua fora do haras aberta (id) e o acordeão "Éguas fora do haras" do
+  // Histórico. O acordeão fica aqui para continuar aberto na volta da página
+  // de uma égua. Na busca ele abre sozinho; `foraFechadoNaBusca` guarda se a
+  // pessoa o fechou nessa busca.
+  const [foraSel, setForaSel] = useState(null);
+  const [foraAberto, setForaAberto] = useState(false);
+  const [foraFechadoNaBusca, setForaFechadoNaBusca] = useState(false);
   // PDF da gestação aberta. Os elementos dele ficam na mesma posição nas
   // duas telas (página e lista): voltar enquanto o PDF é gerado não
   // interrompe a geração.
@@ -592,26 +599,31 @@ export function GestacaoPartosScreen({
     });
   }, [cavalos, updateCavalo]);
 
-  const gestantes = useMemo(() => cavalos
-    .filter(c => c.categoria === 'Gestante' || c.categorias?.includes('Gestante'))
-    .filter(c => !presaComoGestanteAposParto(c))
-    .map(c => ({ ...c, _dias: diasAteParto(c.gestacao?.dataCobricao), _foraHaras: !!c.dataSaida || c.presente === false }))
-    .sort((a, b) => {
-      if (a._foraHaras !== b._foraHaras) return a._foraHaras ? 1 : -1;
-      return (a._dias ?? 9999) - (b._dias ?? 9999);
-    })
+  // Aba Gestações: só as gestantes que estão no haras (a mesma regra conta o
+  // card do hub). Quem pariu vai para o Histórico; quem saiu do haras ainda
+  // gestante também, no acordeão "Éguas fora do haras".
+  const gestantes = useMemo(() => gestantesNoHaras(cavalos)
+    .map(c => ({ ...c, _dias: diasAteParto(c.gestacao?.dataCobricao) }))
+    .sort((a, b) => (a._dias ?? 9999) - (b._dias ?? 9999))
   , [cavalos]);
 
   const gestantesFiltradas = q
     ? gestantes.filter(c => norm(c.nome).includes(norm(q)) || proprietarios.find(p => p.id === c.proprietarioId)?.nome && norm(proprietarios.find(p => p.id === c.proprietarioId).nome).includes(norm(q)))
     : gestantes;
 
-  const gestantesDentro = gestantesFiltradas.filter(c => !c._foraHaras);
-
   const historico = useMemo(
     () => listarHistoricoGestacoes(cavalos, { proprietarios, busca: q }),
     [cavalos, proprietarios, q]
   );
+  const foraDoHarasItens = useMemo(
+    () => listarGestantesForaDoHaras(cavalos, { proprietarios, busca: q }),
+    [cavalos, proprietarios, q]
+  );
+  const foraExpandido = q ? !foraFechadoNaBusca : foraAberto;
+  const alternarFora = () => (q ? setForaFechadoNaBusca(v => !v) : setForaAberto(v => !v));
+  const mudarBusca = (texto) => { setBusca(texto); setForaFechadoNaBusca(false); };
+  // Atalho da aba Gestações: abre o Histórico já no acordeão.
+  const verForaDoHaras = () => { setSubTab('historico'); setForaAberto(true); setForaFechadoNaBusca(false); };
 
   const sortedPartos = useMemo(() => [...partos].sort((a,b) => (b.data+b.hora).localeCompare(a.data+a.hora)), [partos]);
 
@@ -633,6 +645,67 @@ export function GestacaoPartosScreen({
     const h = c?.historicoGestacional?.[indice];
     return h ? { c, h, indice } : null;
   })();
+
+  // Página de uma égua que saiu do haras ainda gestante (acordeão do
+  // Histórico). Some sozinha se ela voltar ao haras ou a gestação terminar.
+  const foraAberta = foraSel
+    ? cavalos.find(x => x.id === foraSel && ehGestante(x) && foraDoHaras(x)) || null
+    : null;
+
+  // Seleção que deixou de existir é esquecida: não reaparece sozinha depois.
+  const temHistAberto = !!histAberto;
+  const temForaAberta = !!foraAberta;
+  useEffect(() => {
+    if (histSel && !temHistAberto) setHistSel(null);
+    if (foraSel && !temForaAberta) setForaSel(null);
+  }, [histSel, temHistAberto, foraSel, temForaAberta]);
+
+  if (!histAberto && foraAberta) {
+    const c = foraAberta;
+    const entrada = entradaGestacaoFora(c);
+    const acoes = acoesDaGestacaoFora(c, updateCavalo);
+    const gerarPdf = () => pdfHist.gerar(pedidoPdfHistorico({
+      c, h: entrada, insumos,
+      proprietarioNome: nomesProprietarios(c, proprietarios),
+    }));
+    return (
+      <>
+        {pdfHist.elementos}
+        <div>
+          <div style={{ position:'sticky', top:0, zIndex:10, background:'var(--bg)' }}>
+            <TopBar
+              title={c.nome}
+              subtitle={subtituloDoHistorico(entrada)}
+              onBack={() => setForaSel(null)}
+              action={<BotaoPdfTopo gerando={pdfHist.gerando} onClick={gerarPdf} />}
+            />
+          </div>
+          <div style={{ padding:'14px 16px 90px' }}>
+            <div style={{ background:'var(--card)', border:'1px solid var(--line)', borderRadius:14, overflow:'hidden' }}>
+              <HistoricoGestacaoDetalhe
+                key={c.id}
+                naPagina
+                entry={entrada}
+                egua={c}
+                insumos={insumos}
+                setScreen={setScreen}
+                setSelected={setSelected}
+                onSalvarMes={updateCavalo ? acoes.salvarMes : null}
+                onSalvarAnotacoes={updateCavalo ? acoes.salvarAnotacoes : null}
+                onEditarCobertura={updateCavalo ? acoes.editarCobertura : null}
+                ocultarAlertas={!verAlertas}
+              />
+            </div>
+            {/* Aborto ou natimorto informado depois da saída: a gestação vai
+                para o histórico, como na tela da gestante. */}
+            {updateCavalo && (
+              <RegistrarSinistro c={c} updateCavalo={updateCavalo} aoRegistrar={() => setForaSel(null)} />
+            )}
+          </div>
+        </div>
+      </>
+    );
+  }
 
   if (histAberto) {
     const { c, h, indice } = histAberto;
@@ -701,8 +774,8 @@ export function GestacaoPartosScreen({
         } />
         <SubTabBar
           tabs={[
-            { id:'gestacoes', label:'Gestações', contagem: gestantesDentro.length },
-            { id:'historico', label:'Histórico', contagem: historico.length },
+            { id:'gestacoes', label:'Gestações', contagem: gestantesFiltradas.length },
+            { id:'historico', label:'Histórico', contagem: historico.length + foraDoHarasItens.length },
             { id:'partos', label:'Partos', contagem: partosFiltrados.length },
             { id:'progesterona', label:'Progesterona', contagem: (progProgramas||[]).filter(p => p.status === 'ativo').length },
           ]}
@@ -720,7 +793,7 @@ export function GestacaoPartosScreen({
             </svg>
             <input
               value={busca}
-              onChange={e => setBusca(e.target.value)}
+              onChange={e => mudarBusca(e.target.value)}
               placeholder={subTab === 'historico' ? 'Buscar égua, garanhão, potro ou proprietário…' : 'Buscar égua, potro ou proprietário…'}
               style={{
                 flex:1, minWidth:0, border:'none', outline:'none', background:'transparent',
@@ -728,7 +801,7 @@ export function GestacaoPartosScreen({
               }}
             />
             {busca && (
-              <button onClick={() => setBusca('')} style={{
+              <button onClick={() => mudarBusca('')} style={{
                 background:'none', border:'none', padding:0, cursor:'pointer',
                 color:'var(--ink-3)', fontSize:16, lineHeight:1,
               }}>×</button>
@@ -738,10 +811,18 @@ export function GestacaoPartosScreen({
       </div>
       <div style={{ paddingBottom:90 }}>
         {subTab === 'gestacoes' && (
-          <GestaoesTab gestantes={gestantesFiltradas} proprietarios={proprietarios} setScreen={setScreen} setSelected={setSelected} verAlertas={verAlertas} />
+          <GestaoesTab
+            gestantes={gestantesFiltradas} proprietarios={proprietarios}
+            setScreen={setScreen} setSelected={setSelected} verAlertas={verAlertas}
+            buscando={!!q} qtdForaDoHaras={foraDoHarasItens.length} onVerForaDoHaras={verForaDoHaras}
+          />
         )}
         {subTab === 'historico' && (
-          <HistoricoTab itens={historico} buscando={!!q} onAbrir={setHistSel} />
+          <HistoricoTab
+            itens={historico} buscando={!!q} onAbrir={setHistSel}
+            fora={foraDoHarasItens} foraExpandido={foraExpandido}
+            onAlternarFora={alternarFora} onAbrirFora={setForaSel}
+          />
         )}
         {subTab === 'partos' && (
           <PartosTab partos={partosFiltrados} cavalos={cavalos} proprietarios={proprietarios} setScreen={setScreen} setSelected={setSelected} />
@@ -768,21 +849,23 @@ export function GestacaoPartosScreen({
 // ── Histórico: gestações concluídas de todas as éguas ─────────────
 // A égua sai da lista de gestantes quando a gestação termina (parto,
 // aborto ou natimorto) e a gestação aparece aqui, a mais recente primeiro,
-// separada por ano. Tocar abre a página com todos os dados.
+// separada por ano. Tocar abre a página com todos os dados. Abaixo, num
+// acordeão à parte, as éguas que saíram do haras ainda gestantes, com os
+// dados coletados até a saída.
 const ROTULO_TIPO_HIST = {
   parto: { label: 'Parto', cor: '#15803d', fundo: '#dcfce7' },
   concluida: { label: 'Concluída', cor: '#4b5563', fundo: '#f3f4f6' },
 };
 const rotuloTipoHist = (tipo) => DESFECHOS[tipo] || ROTULO_TIPO_HIST[tipo] || ROTULO_TIPO_HIST.concluida;
 
-function HistoricoTab({ itens, buscando = false, onAbrir }) {
-  if (itens.length === 0) return (
+function HistoricoTab({ itens, buscando = false, onAbrir, fora = [], foraExpandido = false, onAlternarFora, onAbrirFora }) {
+  if (itens.length === 0 && fora.length === 0) return (
     <div style={{ textAlign:'center', padding:'48px 24px', color:'var(--ink-3)' }}>
       <div style={{ fontSize:32, marginBottom:12 }}>📖</div>
       <div style={{ fontSize:14, fontWeight:600, marginBottom:6 }}>{buscando ? 'Nada encontrado no histórico' : 'Nenhuma gestação concluída'}</div>
       {!buscando && (
         <div style={{ fontSize:12, lineHeight:1.5 }}>
-          Quando um parto, aborto ou natimorto é registrado, a égua sai da lista de gestantes e a gestação vem para cá com todos os dados.
+          Quando um parto, aborto ou natimorto é registrado, a égua sai da lista de gestantes e a gestação vem para cá com todos os dados. Éguas que saem do haras ainda gestantes também vêm para cá, em "Éguas fora do haras".
         </div>
       )}
     </div>
@@ -797,6 +880,11 @@ function HistoricoTab({ itens, buscando = false, onAbrir }) {
 
   return (
     <div style={{ padding:'14px 16px 0' }}>
+      {itens.length === 0 && (
+        <div style={{ textAlign:'center', padding:'8px 16px 18px', color:'var(--ink-3)', fontSize:12 }}>
+          {buscando ? 'Nenhuma gestação concluída encontrada.' : 'Nenhuma gestação concluída ainda.'}
+        </div>
+      )}
       {grupos.map(g => (
         <div key={g.ano}>
           <div style={{ fontSize:11, fontWeight:700, color:'var(--ink-3)', textTransform:'uppercase', letterSpacing:'0.07em', margin:'2px 0 8px' }}>{g.ano}</div>
@@ -835,43 +923,126 @@ function HistoricoTab({ itens, buscando = false, onAbrir }) {
           })}
         </div>
       ))}
+      {fora.length > 0 && (
+        // Área à parte, depois das gestações concluídas.
+        <div style={{ marginTop: itens.length ? 8 : 0, paddingTop:16, borderTop:'1px dashed var(--line)' }}>
+          <AcordeaoForaDoHaras itens={fora} expandido={foraExpandido} onAlternar={onAlternarFora} onAbrir={onAbrirFora} />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Acordeão "Éguas fora do haras": gestantes com saída registrada. Fechado
+// por padrão; na busca abre sozinho. Tocar numa égua abre a página com os
+// dados coletados até a saída, editáveis.
+const COR_FORA = '#6b7280';
+function AcordeaoForaDoHaras({ itens, expandido, onAlternar, onAbrir }) {
+  return (
+    <div style={{
+      background:'var(--card)', border:'1px solid var(--line)', borderRadius:14,
+      borderLeft:`4px solid ${COR_FORA}`, marginBottom:10, overflow:'hidden',
+    }}>
+      <button type="button" onClick={onAlternar} aria-expanded={expandido} style={{
+        width:'100%', display:'flex', alignItems:'center', gap:10, padding:'12px 14px',
+        background: expandido ? '#f3f4f6' : 'none', border:'none', cursor:'pointer',
+        textAlign:'left', fontFamily:'var(--sans)',
+      }}>
+        <span aria-hidden="true" style={{ fontSize:20, flexShrink:0 }}>📤</span>
+        <div style={{ flex:1, minWidth:0 }}>
+          <div style={{ fontSize:14, fontWeight:700, color:'var(--ink)' }}>Éguas fora do haras</div>
+          <div style={{ fontSize:11, color:'var(--ink-3)', marginTop:2 }}>Saíram ainda gestantes · dados até a saída</div>
+        </div>
+        <span style={{
+          minWidth:28, padding:'2px 8px', borderRadius:999, textAlign:'center', boxSizing:'border-box',
+          fontSize:12, fontWeight:700, flexShrink:0, background:'#e5e7eb', color:'#374151',
+        }}>{itens.length}</span>
+        <Icon name="chevron-down" size={16} color="var(--ink-3)"
+          style={{ flexShrink:0, transform: expandido ? 'rotate(180deg)' : 'none', transition:'transform 0.2s' }} />
+      </button>
+      {expandido && (
+        <div style={{ padding:'10px 10px 0' }}>
+          {itens.map(it => (
+            <button key={it.chave} onClick={() => onAbrir(it.chave)} style={{
+              width:'100%', textAlign:'left', fontFamily:'var(--sans)', cursor:'pointer',
+              // Dentro do cartão do acordeão: fundo da página para destacar.
+              background:'var(--bg)', border:'1px solid var(--line)', borderRadius:12,
+              padding:'12px 14px', marginBottom:10, display:'flex', alignItems:'flex-start', gap:12,
+            }}>
+              <div style={{ flex:1, minWidth:0 }}>
+                <div style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap', marginBottom:2 }}>
+                  <span style={{ fontFamily:'var(--serif)', fontSize:16, color:'var(--ink)' }}>{it.cavalo.nome}</span>
+                  {it.entrada.sexagem && (
+                    <span style={{ fontSize:10, fontWeight:700, padding:'2px 7px', borderRadius:6, background:'#e5e7eb', color:'#374151' }}>
+                      {SEXAGEM_OPTIONS.find(o => o.value === it.entrada.sexagem)?.label || it.entrada.sexagem}
+                    </span>
+                  )}
+                </div>
+                <div style={{ fontSize:12, color:'var(--ink-2)', marginBottom:4 }}>
+                  {it.pai ? `${it.pai} × ${it.maeBiologica}` : 'Garanhão não informado'}
+                  {it.receptora ? ' · receptora' : ''}
+                </div>
+                <div style={{ fontSize:11, color:'var(--ink-3)', display:'flex', gap:'2px 10px', flexWrap:'wrap' }}>
+                  <span>Cobertura: {fmtDate(it.entrada.dataCobricao)}</span>
+                  <span>Saída: {fmtDate(it.entrada.dataSaida)}</span>
+                  {it.dias != null && <span>{it.dias} dias de gestação na saída</span>}
+                  <span>Previsão: {fmtDate(it.previsao)}</span>
+                  {it.proprietario && <span>{it.proprietario.nome}</span>}
+                </div>
+              </div>
+              <Icon name="chevron-right" size={16} color="var(--ink-3)" />
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
 
 // ── Lista de gestantes ────────────────────────────────────────
-function GestaoesTab({ gestantes, proprietarios, setScreen, setSelected, verAlertas = true }) {
-  const dentro = gestantes.filter(c => !c._foraHaras);
-  const fora = gestantes.filter(c => c._foraHaras);
+// Só as gestantes que estão no haras. As que saíram ainda gestantes ficam
+// no Histórico ("Éguas fora do haras"); um atalho no fim leva até lá.
+function GestaoesTab({ gestantes, proprietarios, setScreen, setSelected, verAlertas = true, buscando = false, qtdForaDoHaras = 0, onVerForaDoHaras }) {
+  const atalhoFora = qtdForaDoHaras > 0 && onVerForaDoHaras && (
+    <button onClick={onVerForaDoHaras} style={{
+      display:'block', width:'100%', background:'none', border:'none', padding:'6px 4px 14px',
+      color:'var(--ink-3)', fontSize:12, cursor:'pointer', fontFamily:'var(--sans)', textAlign:'center',
+    }}>
+      📤 {qtdForaDoHaras === 1 ? '1 égua gestante fora do haras está' : `${qtdForaDoHaras} éguas gestantes fora do haras estão`} no Histórico <span style={{ textDecoration:'underline' }}>ver</span>
+    </button>
+  );
 
   if (gestantes.length === 0) return (
-    <div style={{ textAlign:'center', padding:'48px 24px', color:'var(--ink-3)' }}>
-      <div style={{ fontSize:32, marginBottom:12 }}>🐴</div>
-      <div style={{ fontSize:14, fontWeight:600, marginBottom:6 }}>Nenhuma égua gestante</div>
-      <div style={{ fontSize:12 }}>Defina a categoria "Gestante" no perfil de uma égua para ela aparecer aqui.</div>
+    <div style={{ padding:'0 16px' }}>
+      <div style={{ textAlign:'center', padding:'48px 24px 24px', color:'var(--ink-3)' }}>
+        <div style={{ fontSize:32, marginBottom:12 }}>🐴</div>
+        <div style={{ fontSize:14, fontWeight:600, marginBottom:6 }}>{buscando ? 'Nenhuma gestante encontrada' : 'Nenhuma égua gestante no haras'}</div>
+        {!buscando && <div style={{ fontSize:12 }}>Defina a categoria "Gestante" no perfil de uma égua para ela aparecer aqui.</div>}
+      </div>
+      {atalhoFora}
     </div>
   );
 
-  const renderCard = (c, isGray) => {
+  const renderCard = (c) => {
     const prop = proprietarios.find(p => p.id === c.proprietarioId);
     const dias = c._dias;
-    const atrasada = verAlertas && !isGray && dias !== null && dias < 0;
-    const alerta = verAlertas && !isGray && dias !== null && dias >= 0 && dias <= 30;
+    const atrasada = verAlertas && dias !== null && dias < 0;
+    const alerta = verAlertas && dias !== null && dias >= 0 && dias <= 30;
     const mes = mesDaGestacao(c.gestacao?.dataCobricao);
     const pct = Math.round((mes / 11) * 100);
     const sexagem = c.gestacao?.sexagem;
-    const posterior = verAlertas && !isGray && temApresentacaoPosterior(c);
-    const jup = verAlertas && !isGray ? analisarJupCavalo(c) : null;
+    const posterior = verAlertas && temApresentacaoPosterior(c);
+    const jup = verAlertas ? analisarJupCavalo(c) : null;
     const suspInsuf = jup && jup.status === 'insuficiencia';
     const suspPlac = jup && jup.status === 'placentite';
     const temAlertaJup = suspInsuf || suspPlac;
-    const fcCrit = verAlertas && !isGray ? analisarFcCritico(c) : null;
+    const fcCrit = verAlertas ? analisarFcCritico(c) : null;
     const brady = fcCrit && fcCrit.critico === 'bradicardia';
     const taqui = fcCrit && fcCrit.critico === 'taquicardia';
     const temAlertaFc = brady || taqui;
-    const ofCrit = verAlertas && !isGray ? analisarOfCritico(c) : null;
-    const aortaCrit = verAlertas && !isGray ? analisarAortaCritica(c) : null;
-    const bpCrit = verAlertas && !isGray ? analisarBiparietalCritico(c) : null;
+    const ofCrit = verAlertas ? analisarOfCritico(c) : null;
+    const aortaCrit = verAlertas ? analisarAortaCritica(c) : null;
+    const bpCrit = verAlertas ? analisarBiparietalCritico(c) : null;
     const rciu = (ofCrit && ofCrit.classe === 'critico')
       || (aortaCrit && aortaCrit.status === 'critico')
       || (bpCrit && bpCrit.status === 'critico');
@@ -882,18 +1053,12 @@ function GestaoesTab({ gestantes, proprietarios, setScreen, setSelected, verAler
     return (
       <div key={c.id} onClick={() => { setSelected(c.id); setScreen('eguaGestanteDetalhe'); }}
         style={{
-          background: isGray ? '#f3f4f6' : (cardVermelho ? '#fef2f2' : 'var(--card)'),
-          border: `1px solid ${isGray ? '#d1d5db' : (cardVermelho ? '#dc2626' : (alerta || atrasada ? '#fca5a5' : 'var(--line)'))}`,
+          background: cardVermelho ? '#fef2f2' : 'var(--card)',
+          border: `1px solid ${cardVermelho ? '#dc2626' : (alerta || atrasada ? '#fca5a5' : 'var(--line)')}`,
           borderRadius:14, marginBottom:10, overflow:'hidden', cursor:'pointer',
-          opacity: isGray ? 0.8 : 1,
           boxShadow: cardVermelho ? '0 0 0 1px #fecaca' : 'none',
         }}>
 
-        {isGray && (
-          <div style={{ background:'#9ca3af', color:'#fff', padding:'6px 14px', fontSize:11, fontWeight:700, display:'flex', alignItems:'center', gap:6 }}>
-            📤 Fora do haras
-          </div>
-        )}
         {posterior && (
           <div style={{ background:'#dc2626', color:'#fff', padding:'8px 14px', fontSize:12, fontWeight:700, display:'flex', alignItems:'center', gap:7 }}>
             ⚠️ Feto em apresentação posterior — acompanhar
@@ -924,12 +1089,12 @@ function GestaoesTab({ gestantes, proprietarios, setScreen, setSelected, verAler
             ⚠️ Restrição de Crescimento Intrauterino!
           </div>
         )}
-        {!isGray && atrasada && (
+        {atrasada && (
           <div style={{ background:'#7c3aed', color:'#fff', padding:'8px 14px', fontSize:12, fontWeight:700, display:'flex', alignItems:'center', gap:7 }}>
             ⚠️ Gestação além da previsão · +{Math.abs(dias)}d
           </div>
         )}
-        {!isGray && alerta && !atrasada && (
+        {alerta && !atrasada && (
           <div style={{ background:'#dc2626', color:'#fff', padding:'8px 14px', fontSize:12, fontWeight:700, display:'flex', alignItems:'center', gap:7 }}>
             🏥 Migrar para o piquete maternidade · {dias}d
           </div>
@@ -937,42 +1102,37 @@ function GestaoesTab({ gestantes, proprietarios, setScreen, setSelected, verAler
 
         <div style={{ padding:'12px 14px' }}>
           <div style={{ display:'flex', alignItems:'flex-start', gap:12 }}>
-            <div style={{ width:44, height:44, borderRadius:12, background: isGray ? '#e5e7eb' : '#fdf4ff', display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0, fontSize:22 }}>
+            <div style={{ width:44, height:44, borderRadius:12, background:'#fdf4ff', display:'flex', alignItems:'center', justifyContent:'center', flexShrink:0, fontSize:22 }}>
               🐴
             </div>
             <div style={{ flex:1, minWidth:0 }}>
               <div style={{ display:'flex', alignItems:'center', gap:8, flexWrap:'wrap', marginBottom:2 }}>
-                <span style={{ fontFamily:'var(--serif)', fontSize:16, color: isGray ? '#6b7280' : 'var(--ink)' }}>{c.nome}</span>
-                {!isGray && sexagem && <SexagemBadge sexagem={sexagem} />}
-                {isGray && sexagem && (
-                  <span style={{ fontSize:11, fontWeight:700, padding:'3px 10px', borderRadius:8, background:'#e5e7eb', color:'#6b7280', border:'1px solid #d1d5db' }}>
-                    {SEXAGEM_OPTIONS.find(o => o.value === sexagem)?.label || sexagem}
-                  </span>
-                )}
+                <span style={{ fontFamily:'var(--serif)', fontSize:16, color:'var(--ink)' }}>{c.nome}</span>
+                {sexagem && <SexagemBadge sexagem={sexagem} />}
               </div>
-              <div style={{ fontSize:12, color: isGray ? '#9ca3af' : 'var(--ink-2)', marginBottom:4 }}>{prop?.nome || '—'}</div>
+              <div style={{ fontSize:12, color:'var(--ink-2)', marginBottom:4 }}>{prop?.nome || '—'}</div>
 
               {c.gestacao?.dataCobricao ? (
                 <>
-                  <div style={{ fontSize:11, color: isGray ? '#9ca3af' : 'var(--ink-3)', display:'flex', gap:10, flexWrap:'wrap', marginBottom:6 }}>
+                  <div style={{ fontSize:11, color:'var(--ink-3)', display:'flex', gap:10, flexWrap:'wrap', marginBottom:6 }}>
                     <span>Cobrição: {fmtDate(c.gestacao.dataCobricao)}</span>
                     <span>Previsão: {fmtDate(previsaoParto(c.gestacao.dataCobricao))}</span>
                     {c.gestacao.pai && <span>Pai: {c.gestacao.pai}</span>}
                   </div>
                   <div style={{ display:'flex', alignItems:'center', gap:8 }}>
-                    <div style={{ flex:1, height:5, background: isGray ? '#e5e7eb' : 'var(--soft)', borderRadius:3, overflow:'hidden' }}>
-                      <div style={{ height:'100%', width:`${pct}%`, background: isGray ? '#9ca3af' : (alerta ? '#dc2626' : 'var(--accent)'), borderRadius:3, transition:'width 0.3s' }} />
+                    <div style={{ flex:1, height:5, background:'var(--soft)', borderRadius:3, overflow:'hidden' }}>
+                      <div style={{ height:'100%', width:`${pct}%`, background: alerta ? '#dc2626' : 'var(--accent)', borderRadius:3, transition:'width 0.3s' }} />
                     </div>
-                    <span style={{ fontSize:11, fontWeight:700, color: isGray ? '#9ca3af' : (atrasada ? '#7c3aed' : alerta ? '#dc2626' : 'var(--accent)'), whiteSpace:'nowrap' }}>
+                    <span style={{ fontSize:11, fontWeight:700, color: atrasada ? '#7c3aed' : alerta ? '#dc2626' : 'var(--accent)', whiteSpace:'nowrap' }}>
                       {mes}°/11 · {dias !== null ? (dias > 0 ? `${dias}d` : dias === 0 ? 'hoje' : `+${Math.abs(dias)}d`) : '—'}
                     </span>
                   </div>
                 </>
               ) : (
-                <div style={{ fontSize:11, color: isGray ? '#9ca3af' : 'var(--ink-3)', fontStyle:'italic' }}>Data de cobrição não cadastrada</div>
+                <div style={{ fontSize:11, color:'var(--ink-3)', fontStyle:'italic' }}>Data de cobrição não cadastrada</div>
               )}
             </div>
-            <Icon name="chevron-right" size={16} color={isGray ? '#9ca3af' : 'var(--ink-3)'} />
+            <Icon name="chevron-right" size={16} color="var(--ink-3)" />
           </div>
         </div>
       </div>
@@ -981,17 +1141,8 @@ function GestaoesTab({ gestantes, proprietarios, setScreen, setSelected, verAler
 
   return (
     <div style={{ padding:'14px 16px 0' }}>
-      {dentro.map(c => renderCard(c, false))}
-      {fora.length > 0 && (
-        <>
-          {dentro.length > 0 && (
-            <div style={{ fontSize:11, fontWeight:600, color:'#9ca3af', textTransform:'uppercase', letterSpacing:'0.05em', margin:'8px 0 10px', paddingTop:4, borderTop:'1px solid var(--line)' }}>
-              Fora do haras
-            </div>
-          )}
-          {fora.map(c => renderCard(c, true))}
-        </>
-      )}
+      {gestantes.map(c => renderCard(c))}
+      {atalhoFora}
     </div>
   );
 }
@@ -1819,8 +1970,25 @@ const textoDifPrevisao = (d) => {
 const subtituloDoHistorico = (h) => {
   const desf = DESFECHOS[h?.desfecho];
   if (desf) return `${desf.label} em ${fmtDate(h.dataDesfecho)}`;
+  if (h?.fora) return h.dataSaida ? `Fora do haras desde ${fmtDate(h.dataSaida)}` : 'Fora do haras';
   return h?.dataParto ? `Parto em ${fmtDate(h.dataParto)}` : 'Gestação concluída';
 };
+
+// Égua fora do haras: as correções vão para a gestação em andamento
+// (c.gestacao). Cada ação devolve a mensagem de erro, ou null.
+function acoesDaGestacaoFora(c, updateCavalo) {
+  const aplicar = (r) => {
+    if (!updateCavalo) return 'Sem permissão para editar.';
+    if (r.erro) return r.erro;
+    updateCavalo(c.id, r.patch);
+    return null;
+  };
+  return {
+    salvarMes: (mes, dados, sexagem) => aplicar(editarAcompanhamentoGestacao(c, mes, dados, { sexagem })),
+    salvarAnotacoes: (texto) => aplicar(editarAnotacoesGestacao(c, texto)),
+    editarCobertura: (form) => aplicar(editarCoberturaGestacao(c, form)),
+  };
+}
 
 // Ações do histórico de uma égua (desfazer/corrigir sinistro, acompanhamento
 // e anotações), compartilhadas pela ficha e pela aba Histórico.
@@ -1876,9 +2044,24 @@ function HistoricoGestacaoDetalhe({
   // PDF: botão dentro do detalhe (no acordeão da ficha; na página ele fica
   // no topo) e a versão estática, sem botões, que vai para o PDF.
   onPdf = null, gerandoPdf = false, modoPdf = false,
+  // Égua fora do haras (entry.fora): corrigir a data de cobertura e o
+  // garanhão da gestação em andamento.
+  onEditarCobertura = null,
 }) {
   const desf = DESFECHOS[entry?.desfecho];
+  const fora = !!entry?.fora;
   const hoje = hojeIso();
+  const [editandoCob, setEditandoCob] = useState(false);
+  const [fCob, setFCob] = useState('');
+  const [fPai, setFPai] = useState('');
+  const [erroCob, setErroCob] = useState(null);
+  const abrirEdicaoCob = () => {
+    setFCob(entry.dataCobricao || ''); setFPai(entry.pai || ''); setErroCob(null); setEditandoCob(true);
+  };
+  const salvarCob = () => {
+    const erro = onEditarCobertura ? onEditarCobertura({ dataCobricao: fCob, pai: fPai }) : 'Sem permissão para editar.';
+    if (erro) setErroCob(erro); else setEditandoCob(false);
+  };
   const [editando, setEditando] = useState(false);
   const [fTipo, setFTipo] = useState('');
   const [fData, setFData] = useState('');
@@ -1911,8 +2094,18 @@ function HistoricoGestacaoDetalhe({
     setScreen('cavaloDetalhe');
   };
   const secao = { padding:'12px 0', borderBottom:'1px solid var(--line)' };
+  // Fora do haras: mês da gestação no dia da saída (mesma conta da gestante).
+  const mesNaSaida = fora && per.dias != null ? Math.min(Math.floor(per.dias / 30), 11) : null;
   return (
     <div style={naPagina ? { padding:'2px 14px 14px' } : { padding:'0 14px 14px', borderTop:'1px solid var(--line)' }}>
+      {fora && (
+        <div style={{ margin:'12px 0 0', padding:'9px 12px', borderRadius:10, background:'#f3f4f6', border:'1px solid #e5e7eb', fontSize:12, color:'#4b5563', lineHeight:1.45 }}>
+          <strong style={{ color:'#374151' }}>📤 Fora do haras{entry.dataSaida ? ` desde ${fmtDate(entry.dataSaida)}` : ''}.</strong>
+          {modoPdf
+            ? ' Saiu ainda gestante; abaixo, os dados coletados até a saída.'
+            : ' Saiu ainda gestante; abaixo, os dados coletados até a saída. Se ela voltar ao haras, volta para a lista de Gestações.'}
+        </div>
+      )}
       {/* Cruzamento: garanhão × mãe biológica (e a receptora, na TE) */}
       <div style={secao}>
         <div style={tituloSecaoHist}>Cruzamento</div>
@@ -1938,12 +2131,39 @@ function HistoricoGestacaoDetalhe({
       <div style={{ ...secao, display:'grid', gridTemplateColumns:'1fr 1fr', gap:12 }}>
         <ResumoItem label="Data de cobertura" valor={fmtDate(entry.dataCobricao)} />
         <ResumoItem label="Previsão do parto" valor={fmtDate(per.previsao)} />
-        {desf
-          ? <ResumoItem label={desf.labelData} valor={fmtDate(entry.dataDesfecho)} />
-          : <ResumoItem label="Data do parto" valor={entry.dataParto ? fmtDate(entry.dataParto) : '—'} />}
-        <ResumoItem label="Período gestacional" valor={per.dias != null ? `${per.dias} dias` : '—'} nota={temParto ? textoDifPrevisao(per.difPrevisao) : null} />
+        {fora
+          ? <ResumoItem label="Saída do haras" valor={fmtDate(entry.dataSaida)} />
+          : desf
+            ? <ResumoItem label={desf.labelData} valor={fmtDate(entry.dataDesfecho)} />
+            : <ResumoItem label="Data do parto" valor={entry.dataParto ? fmtDate(entry.dataParto) : '—'} />}
+        {fora
+          ? <ResumoItem label="Gestação na saída" valor={per.dias != null ? `${per.dias} dias` : '—'} nota={mesNaSaida != null ? `${mesNaSaida}º mês` : null} />
+          : <ResumoItem label="Período gestacional" valor={per.dias != null ? `${per.dias} dias` : '—'} nota={temParto ? textoDifPrevisao(per.difPrevisao) : null} />}
         {sexagemOpt && <ResumoItem label="Sexagem" valor={sexagemOpt.label} />}
         {potroExistente && <ResumoItem label="Potro" valor={potroExistente.nome} />}
+        {/* Fora do haras: a gestação ainda está em andamento, então a
+            cobertura e o garanhão continuam corrigíveis. */}
+        {fora && onEditarCobertura && !modoPdf && (
+          <div style={{ gridColumn:'1 / -1' }}>
+            {!editandoCob ? (
+              <button onClick={abrirEdicaoCob} style={{ background:'none', border:'none', padding:'2px 0', color:'var(--accent)', textDecoration:'underline', fontSize:12, cursor:'pointer', fontFamily:'var(--sans)' }}>
+                Corrigir cobertura ou garanhão
+              </button>
+            ) : (
+              <div>
+                <div style={{ ...rotuloSinistro, marginTop:0 }}>Data de cobertura</div>
+                <input type="date" value={fCob} max={hoje} onChange={e => setFCob(e.target.value)} aria-label="Data de cobertura" style={campoTexto} />
+                <div style={rotuloSinistro}>Garanhão (pai)</div>
+                <input value={fPai} onChange={e => setFPai(e.target.value)} placeholder="Nome do garanhão…" aria-label="Garanhão (pai)" style={campoTexto} />
+                {erroCob && <div style={{ fontSize:12, color:'#b91c1c', marginTop:8 }}>{erroCob}</div>}
+                <div style={{ display:'flex', gap:8, marginTop:12 }}>
+                  <button onClick={() => setEditandoCob(false)} style={{ flex:1, padding:'10px', borderRadius:10, border:'1px solid var(--line)', background:'var(--card)', color:'var(--ink-2)', fontSize:13, fontWeight:600, cursor:'pointer', fontFamily:'var(--sans)' }}>Cancelar</button>
+                  <button onClick={salvarCob} style={{ flex:1, padding:'10px', borderRadius:10, border:'none', background:'var(--accent)', color:'#fff', fontSize:13, fontWeight:700, cursor:'pointer', fontFamily:'var(--sans)' }}>Salvar</button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Acompanhamento gestacional: meses em acordeão e editáveis, como
@@ -2035,7 +2255,11 @@ function HistoricoGestacaoDetalhe({
       )}
 
       {/* Mais observações: anotações livres, feitas depois */}
-      <AnotacoesHistorico valor={entry.anotacoes || ''} onSalvar={modoPdf ? null : onSalvarAnotacoes} />
+      <AnotacoesHistorico
+        valor={entry.anotacoes || ''}
+        onSalvar={modoPdf ? null : onSalvarAnotacoes}
+        placeholder={fora ? 'Anotações sobre esta gestação, a saída do haras ou o parto…' : undefined}
+      />
 
       {onPdf && !modoPdf && (
         <button onClick={onPdf} disabled={gerandoPdf} style={{
@@ -2168,7 +2392,7 @@ function RelatorioPartoHistorico({ pt, insumos = [] }) {
 
 // "Mais observações": texto livre guardado no próprio item do histórico.
 // Sem permissão de edição (proprietário), só mostra o que houver.
-function AnotacoesHistorico({ valor, onSalvar }) {
+function AnotacoesHistorico({ valor, onSalvar, placeholder = 'Anotações sobre esta gestação, o parto ou o potro…' }) {
   const [texto, setTexto] = useState(valor);
   const [salvo, setSalvo] = useState(false);
   const [erro, setErro] = useState(null);
@@ -2198,7 +2422,7 @@ function AnotacoesHistorico({ valor, onSalvar }) {
         onChange={e => { setTexto(e.target.value); setSalvo(false); }}
         rows={3}
         aria-label="Mais observações"
-        placeholder="Anotações sobre esta gestação, o parto ou o potro…"
+        placeholder={placeholder}
         style={{ ...campoTexto, resize:'vertical', lineHeight:1.45 }}
       />
       {erro && <div style={{ fontSize:12, color:'#b91c1c', marginTop:6 }}>{erro}</div>}

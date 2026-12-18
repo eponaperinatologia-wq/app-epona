@@ -33,6 +33,12 @@ export const previsao330 = (dataCobricao) => {
 const lista = (x) => (Array.isArray(x) ? x : []);
 const mesmaLista = (a, b) => JSON.stringify(lista(a)) === JSON.stringify(lista(b));
 
+// "Mais observações" feitas enquanto a gestação estava em andamento (égua
+// fora do haras) vão junto quando ela é arquivada (parto ou sinistro).
+export const anotacoesDaGestacao = (g) => (g?.anotacoes
+  ? { anotacoes: g.anotacoes, anotacoesEm: g.anotacoesEm || null }
+  : {});
+
 // A lista de gestantes filtra pela categoria; o resto do app também olha a
 // gestação em si. Qualquer um dos dois conta como gestação em andamento.
 export const temGestacaoAtiva = (c) => !!c && (
@@ -99,6 +105,7 @@ export function encerrarGestacao(c, form, { hoje = hojeIso(), agora = new Date()
     categoriaDepois: depois.categoria,
     categoriasDepois: [...depois.categorias],
     registradoEm: agora,
+    ...anotacoesDaGestacao(g),
   };
   return {
     gestacao: null,
