@@ -1586,6 +1586,7 @@ export function VisitaDetalhe({
           updateProgesteronaAplicacao={vb.updateProgesteronaAplicacao}
           addRegistro={vb.addRegistro} deleteRegistro={vb.deleteRegistro}
           addAtividade={vb.addAtividade}
+          updateCavalo={vb.updateCavalo}
           onBack={voltar}
         />
       );

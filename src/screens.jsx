@@ -1645,7 +1645,7 @@ const CavaloDetalheScreen = ({ id, setScreen, registros, procedimentos = [], ser
           continua visível (e pode ser desfeito, se foi engano). */}
       {(c.historicoGestacional || []).length > 0 && (
         <div style={{ padding: '20px 20px 0' }}>
-          <HistoricoGestacional c={c} partos={partos} cavalos={cavalos} setScreen={setScreen} setSelected={setSelected} updateCavalo={updateCavalo} />
+          <HistoricoGestacional c={c} partos={partos} cavalos={cavalos} insumos={insumos || []} setScreen={setScreen} setSelected={setSelected} updateCavalo={updateCavalo} />
         </div>
       )}
 

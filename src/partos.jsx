@@ -2,6 +2,7 @@
 import React, { useState, useMemo } from 'react';
 import { Icon } from './icons';
 import { TopBar } from './screens';
+import { arquivarGestacaoNoParto } from './utils/historicoGestacao';
 
 const NUTRICAO_VAZIO = { racaoId: '', racaoKgManha: 0, racaoKgTarde: 0, racaoKgDia: 0, comeAlmoco: false, racaoKgAlmoco: 0, oleoMlDia: 0, oleoMlManha: 0, oleoMlTarde: 0, salKromiumGManha: 0, salKromiumGTarde: 0, fenoKgDia: 0, suplementos: [] };
 
@@ -254,29 +255,11 @@ export function RegistrarPartoScreen({ setScreen, setSelected, cavalos, propriet
       }] : [],
     });
 
-    // Archive gestação and mark mare as Matriz
-    if (updateCavalo && egua?.gestacao) {
-      const g = egua.gestacao;
-      let dataPrevisao = null;
-      if (g.dataCobricao) {
-        const d = new Date(g.dataCobricao + 'T12:00:00');
-        d.setDate(d.getDate() + 330);
-        dataPrevisao = `${d.getFullYear()}-${pad2(d.getMonth()+1)}-${pad2(d.getDate())}`;
-      }
-      updateCavalo(eguaId, {
-        categoria: 'Matriz',
-        gestacao: null,
-        historicoGestacional: [
-          ...(egua.historicoGestacional || []),
-          {
-            dataCobricao: g.dataCobricao || null, dataPrevisao,
-            pai: g.pai || '', sexagem: g.sexagem || null,
-            dataParto: data, potroId,
-            gestacaoCompleta: egua.gestacao || {},
-          },
-        ],
-      });
-    }
+    // Arquiva a gestação no histórico (com o acompanhamento) e a égua vira
+    // Matriz. "Gestante" sai também da lista de categorias: antes ficava,
+    // e a égua continuava na lista de gestantes depois do parto.
+    const patchEgua = updateCavalo ? arquivarGestacaoNoParto(egua, { data, potroId }) : null;
+    if (patchEgua) updateCavalo(eguaId, patchEgua);
 
     setSelected(partoId);
     setScreen('partoDetalhe');

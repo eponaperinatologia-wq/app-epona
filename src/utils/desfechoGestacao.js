@@ -23,7 +23,7 @@ export const diffDias = (a, b) => {
 };
 
 // Mesma conta da previsão de parto da tela de gestação (cobrição + 330).
-const previsao330 = (dataCobricao) => {
+export const previsao330 = (dataCobricao) => {
   if (!dataValida(dataCobricao)) return null;
   const d = new Date(dataCobricao + 'T12:00:00');
   d.setDate(d.getDate() + 330);

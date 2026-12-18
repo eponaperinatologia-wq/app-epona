@@ -649,6 +649,7 @@ export function VeterinariaScreen({
         deleteProgesteronaPrograma={deleteProgesteronaPrograma}
         updateProgesteronaAplicacao={updateProgesteronaAplicacao}
         addRegistro={addRegistro} deleteRegistro={deleteRegistro} addAtividade={addAtividade}
+        updateCavalo={updateCavalo}
         onBack={() => setSecao(null)}
         onCadastrarGestante={onCadastrarGestante}
       />
