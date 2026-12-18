@@ -51,8 +51,7 @@ export function arquivarGestacaoNoParto(egua, { data, potroId } = {}, { agora = 
 // correção acima: o parto trocou a categoria para Matriz e arquivou a
 // gestação, mas "Gestante" ficou na lista de categorias. A assinatura é
 // exatamente essa: categoria Matriz, sem gestação (null), e o último item
-// do histórico é um parto. Uma égua marcada gestante de novo pelo cadastro
-// sempre ganha um objeto de gestação, então não cai aqui.
+// do histórico é um parto.
 export function presaComoGestanteAposParto(c) {
   if (!c || c.categoria !== 'Matriz' || c.gestacao != null) return false;
   if (!lista(c.categorias).includes('Gestante')) return false;
@@ -64,14 +63,95 @@ export function corrigirGestanteAposParto(c) {
   return presaComoGestanteAposParto(c) ? categoriasAposParto(c) : null;
 }
 
+// ── Gestação que já terminou, mas a égua continua marcada ─────────────
+//
+// Partos registrados até a correção do registro de parto (18/12/2026)
+// podiam deixar a égua marcada como gestante:
+// - o registro só atualizava a égua que tinha gestação cadastrada;
+// - "Gestante" continuava na lista de categorias, e salvar o cadastro da
+//   égua depois recriava uma gestação vazia (sem data de cobertura).
+// Desde a correção, todo parto de égua gestante vai para o histórico.
+const ULTIMO_DIA_DO_REGISTRO_ANTIGO = '2026-12-18';
+
+const temTexto = (s) => (typeof s === 'string' ? s.trim() !== '' : !!s);
+export const marcadaComoGestante = (c) => !!c && (c.categoria === 'Gestante' || lista(c.categorias).includes('Gestante'));
+
+// Gestação sem nenhum dado: sem cobertura, garanhão, mãe biológica,
+// sexagem, acompanhamento ou anotações. É o que sobra quando o cadastro é
+// salvo com "Gestante" marcada e os campos em branco.
+export function gestacaoSemDados(g) {
+  if (!g) return true;
+  if (dataValida(g.dataCobricao) || temTexto(g.pai) || temTexto(g.mae) || g.sexagem || temTexto(g.anotacoes)) return false;
+  const acomp = g.acompanhamento || {};
+  return !Object.keys(acomp).some(k => mesTemDados(parseInt(k, 10), acomp[k]));
+}
+
+// Fim de gestação mais recente da égua: parto ou desfecho do histórico
+// gestacional ou, se ainda não estiver no histórico, um registro de parto
+// dela (aba Partos). `antigo`: parto do registro antigo, que pode ter
+// deixado a égua marcada como gestante.
+export function ultimoFimDeGestacao(c, partos = []) {
+  if (!c) return null;
+  const hist = lista(c.historicoGestacional);
+  let fim = null;
+  hist.forEach((h, indice) => {
+    const data = h?.dataParto || h?.dataDesfecho;
+    if (!dataValida(data) || (fim && data <= fim.data)) return;
+    fim = { data, indice, potroId: h.potroId || null, antigo: !h.desfecho && !h.registradoEm && !h.corrigidoEm };
+  });
+  lista(partos).forEach(pt => {
+    if (pt?.eguaId !== c.id || !dataValida(pt.data)) return;
+    const noHistorico = hist.some(h => (pt.potroId && h?.potroId === pt.potroId) || h?.dataParto === pt.data);
+    if (noHistorico || (fim && pt.data <= fim.data)) return;
+    fim = { data: pt.data, indice: null, potroId: pt.potroId || null, antigo: pt.data <= ULTIMO_DIA_DO_REGISTRO_ANTIGO };
+  });
+  return fim;
+}
+
+// A gestação marcada na égua já terminou?
+// - com data de cobertura: houve parto ou desfecho depois dela;
+// - sem data: ela só continua marcada por causa de um parto antigo (a
+//   gestação está vazia). Marcada de novo depois de um parto registrado
+//   já com a correção, é uma gestação nova.
+export function gestacaoJaEncerrada(c, partos = []) {
+  if (!marcadaComoGestante(c)) return false;
+  if (presaComoGestanteAposParto(c)) return true;
+  const fim = ultimoFimDeGestacao(c, partos);
+  if (!fim) return false;
+  const cobertura = c.gestacao?.dataCobricao;
+  if (dataValida(cobertura)) return fim.data > cobertura;
+  return fim.antigo && gestacaoSemDados(c.gestacao);
+}
+
+// Patch que deixa o cadastro da égua cuja gestação já terminou como o
+// registro de parto de hoje deixaria:
+// - parto que ainda não está no histórico: a gestação vai para ele, como
+//   no registro do parto;
+// - parto que já está no histórico: sai "Gestante" e a gestação vazia, e o
+//   item fica marcado como corrigido (se ela for marcada gestante de novo,
+//   é uma gestação nova).
+// Fora disso (ex.: gestação com dados e parto já no histórico), o cadastro
+// não muda: a égua só fica fora da lista de gestantes.
+export function corrigirGestacaoEncerrada(c, partos = [], { agora = new Date().toISOString() } = {}) {
+  if (!gestacaoJaEncerrada(c, partos)) return null;
+  const fim = ultimoFimDeGestacao(c, partos);
+  if (!fim) return categoriasAposParto(c);
+  if (fim.indice == null) return arquivarGestacaoNoParto(c, { data: fim.data, potroId: fim.potroId }, { agora });
+  if (!gestacaoSemDados(c.gestacao)) return null;
+  return {
+    ...categoriasAposParto(c),
+    gestacao: null,
+    historicoGestacional: lista(c.historicoGestacional).map((h, i) => (i === fim.indice ? { ...h, corrigidoEm: agora } : h)),
+  };
+}
+
 // ── Gestantes no haras e fora do haras ───────────────────────────────
 
 // Gestante da lista de Gestações: categoria "Gestante" (a principal ou na
-// lista de categorias), menos a égua presa como gestante por um parto antigo.
-export function ehGestante(c) {
-  if (!c) return false;
-  const marcada = c.categoria === 'Gestante' || lista(c.categorias).includes('Gestante');
-  return marcada && !presaComoGestanteAposParto(c);
+// lista de categorias), menos a égua cuja gestação já terminou (parto ou
+// desfecho registrado). `partos`: registros de parto (aba Partos).
+export function ehGestante(c, { partos } = {}) {
+  return marcadaComoGestante(c) && !gestacaoJaEncerrada(c, partos);
 }
 
 // Fora do haras: saída registrada (Movimentar animal → Saída). A entrada de
@@ -81,8 +161,8 @@ export const foraDoHaras = (c) => !!c && (c.presente === false || !!c.dataSaida)
 // A aba Gestações e o card do hub listam e contam só as gestantes que estão
 // no haras. Quem pariu vai para o Histórico; quem saiu do haras ainda
 // gestante também, no acordeão "Éguas fora do haras".
-export const gestantesNoHaras = (cavalos) => lista(cavalos).filter(c => ehGestante(c) && !foraDoHaras(c));
-export const gestantesForaDoHaras = (cavalos) => lista(cavalos).filter(c => ehGestante(c) && foraDoHaras(c));
+export const gestantesNoHaras = (cavalos, { partos } = {}) => lista(cavalos).filter(c => ehGestante(c, { partos }) && !foraDoHaras(c));
+export const gestantesForaDoHaras = (cavalos, { partos } = {}) => lista(cavalos).filter(c => ehGestante(c, { partos }) && foraDoHaras(c));
 
 // A gestação de uma égua que saiu do haras continua em c.gestacao (se ela
 // voltar, volta para a lista de gestantes com tudo). No Histórico ela
@@ -104,8 +184,8 @@ export function entradaGestacaoFora(c) {
 
 // Acordeão "Éguas fora do haras" do Histórico: a saída mais recente
 // primeiro. A busca olha égua, garanhão, mãe biológica e proprietário.
-export function listarGestantesForaDoHaras(cavalos, { proprietarios = [], busca = '' } = {}) {
-  const itens = gestantesForaDoHaras(cavalos).map(c => {
+export function listarGestantesForaDoHaras(cavalos, { proprietarios = [], busca = '', partos = [] } = {}) {
+  const itens = gestantesForaDoHaras(cavalos, { partos }).map(c => {
     const entrada = entradaGestacaoFora(c);
     return {
       chave: c.id,

@@ -5,7 +5,7 @@ import { Icon } from './icons';
 import { norm, addDescartaveis } from './data';
 import { TopBar } from './screens';
 import { DESFECHOS, temGestacaoAtiva, validarDesfecho, encerrarGestacao, editarSinistro, podeDesfazer, desfazerDesfecho, diffDias, hojeIso } from './utils/desfechoGestacao';
-import { listarHistoricoGestacoes, periodoGestacional, cruzamentoDoHistorico, partoDoHistorico, editarAnotacoesHistorico, avaliacaoNeonatal, corrigirGestanteAposParto, mesTemDados, mesesComDadosHistorico, mesesDoAcompanhamentoHistorico, editarAcompanhamentoHistorico, nomesProprietarios, ehGestante, foraDoHaras, gestantesNoHaras, entradaGestacaoFora, listarGestantesForaDoHaras, editarAcompanhamentoGestacao, editarCoberturaGestacao, editarAnotacoesGestacao } from './utils/historicoGestacao';
+import { listarHistoricoGestacoes, periodoGestacional, cruzamentoDoHistorico, partoDoHistorico, editarAnotacoesHistorico, avaliacaoNeonatal, corrigirGestacaoEncerrada, mesTemDados, mesesComDadosHistorico, mesesDoAcompanhamentoHistorico, editarAcompanhamentoHistorico, nomesProprietarios, ehGestante, foraDoHaras, gestantesNoHaras, entradaGestacaoFora, listarGestantesForaDoHaras, editarAcompanhamentoGestacao, editarCoberturaGestacao, editarAnotacoesGestacao } from './utils/historicoGestacao';
 import { calcAgendaVac, calcAgendaVerm } from './veterinaria';
 import { gerarPdfGestacaoDoElemento, nomePdfGestacao, nomePdfHistoricoGestacao } from './utils/pdfGestacao';
 
@@ -584,28 +584,30 @@ export function GestacaoPartosScreen({
 
   const q = busca.trim().toLowerCase();
 
-  // Égua que ficou presa como gestante por um parto registrado antes da
-  // correção do registro de parto: tira "Gestante" das categorias, uma vez
-  // (depois disso ela não casa mais com a regra).
+  // Égua que continua marcada como gestante depois de um parto registrado
+  // antes da correção do registro de parto: o cadastro fica como o registro
+  // de hoje deixaria (a gestação vai para o histórico e "Gestante" sai), uma
+  // vez (depois disso ela não casa mais com a regra).
   const corrigidasRef = useRef(new Set());
   useEffect(() => {
     if (!updateCavalo) return;
     (cavalos || []).forEach(c => {
       if (corrigidasRef.current.has(c.id)) return;
-      const patch = corrigirGestanteAposParto(c);
+      const patch = corrigirGestacaoEncerrada(c, partos);
       if (!patch) return;
       corrigidasRef.current.add(c.id);
       updateCavalo(c.id, patch);
     });
-  }, [cavalos, updateCavalo]);
+  }, [cavalos, partos, updateCavalo]);
 
   // Aba Gestações: só as gestantes que estão no haras (a mesma regra conta o
-  // card do hub). Quem pariu vai para o Histórico; quem saiu do haras ainda
-  // gestante também, no acordeão "Éguas fora do haras".
-  const gestantes = useMemo(() => gestantesNoHaras(cavalos)
+  // card do hub). Quem pariu vai para o Histórico (o parto registrado tira a
+  // égua daqui, mesmo que ela tenha ficado marcada como gestante); quem saiu
+  // do haras ainda gestante também, no acordeão "Éguas fora do haras".
+  const gestantes = useMemo(() => gestantesNoHaras(cavalos, { partos })
     .map(c => ({ ...c, _dias: diasAteParto(c.gestacao?.dataCobricao) }))
     .sort((a, b) => (a._dias ?? 9999) - (b._dias ?? 9999))
-  , [cavalos]);
+  , [cavalos, partos]);
 
   const gestantesFiltradas = q
     ? gestantes.filter(c => norm(c.nome).includes(norm(q)) || proprietarios.find(p => p.id === c.proprietarioId)?.nome && norm(proprietarios.find(p => p.id === c.proprietarioId).nome).includes(norm(q)))
@@ -616,8 +618,8 @@ export function GestacaoPartosScreen({
     [cavalos, proprietarios, q]
   );
   const foraDoHarasItens = useMemo(
-    () => listarGestantesForaDoHaras(cavalos, { proprietarios, busca: q }),
-    [cavalos, proprietarios, q]
+    () => listarGestantesForaDoHaras(cavalos, { proprietarios, busca: q, partos }),
+    [cavalos, proprietarios, q, partos]
   );
   const foraExpandido = q ? !foraFechadoNaBusca : foraAberto;
   const alternarFora = () => (q ? setForaFechadoNaBusca(v => !v) : setForaAberto(v => !v));
@@ -649,7 +651,7 @@ export function GestacaoPartosScreen({
   // Página de uma égua que saiu do haras ainda gestante (acordeão do
   // Histórico). Some sozinha se ela voltar ao haras ou a gestação terminar.
   const foraAberta = foraSel
-    ? cavalos.find(x => x.id === foraSel && ehGestante(x) && foraDoHaras(x)) || null
+    ? cavalos.find(x => x.id === foraSel && ehGestante(x, { partos }) && foraDoHaras(x)) || null
     : null;
 
   // Seleção que deixou de existir é esquecida: não reaparece sozinha depois.
