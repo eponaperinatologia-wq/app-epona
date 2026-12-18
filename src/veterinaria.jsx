@@ -622,8 +622,9 @@ export function VeterinariaScreen({
   const [secao, setSecao] = useState(initialSecao);
 
   // Mesma regra (e mesmo número) da aba Gestações: só as gestantes que
-  // estão no haras. Paridas e fora do haras ficam no Histórico.
-  const gestantes = useMemo(() => gestantesNoHaras(cavalos), [cavalos]);
+  // estão no haras. Paridas (com parto registrado) e fora do haras ficam no
+  // Histórico.
+  const gestantes = useMemo(() => gestantesNoHaras(cavalos, { partos }), [cavalos, partos]);
 
   const agendaVac = useMemo(
     () => calcAgendaVac(protocolosVacinacao, cavalos, vacinacoesAnimais),
