@@ -52,12 +52,13 @@ const slug = (s) => String(s || '').toLowerCase()
   .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
   .replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
 
-// PDF de uma gestação concluída (aba Histórico):
+// PDF de uma gestação da aba Histórico (concluída ou de égua fora do haras):
 // historico-gestacao-bela-parto-2026-04-13.pdf
+// historico-gestacao-bela-fora-do-haras-2026-09-02.pdf (data da saída)
 export function nomePdfHistoricoGestacao(cavalo, entrada) {
   const n = slug(cavalo?.nome) || 'egua';
-  const tipo = entrada?.desfecho || (entrada?.dataParto ? 'parto' : 'gestacao');
-  const data = entrada?.dataParto || entrada?.dataDesfecho || entrada?.dataCobricao
+  const tipo = entrada?.desfecho || (entrada?.dataParto ? 'parto' : (entrada?.fora ? 'fora-do-haras' : 'gestacao'));
+  const data = entrada?.dataParto || entrada?.dataDesfecho || entrada?.dataSaida || entrada?.dataCobricao
     || new Date().toLocaleDateString('sv-SE');
   return `historico-gestacao-${n}-${slug(tipo)}-${slug(data)}.pdf`;
 }

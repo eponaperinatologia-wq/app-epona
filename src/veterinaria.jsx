@@ -4,6 +4,7 @@ import { NOMES_SERVICOS_INTERNOS } from './utils/cobrancasRepro';
 import { Icon } from './icons';
 import { EmergenciasScreen } from './emergencias';
 import { GestacaoPartosScreen } from './gestacao';
+import { gestantesNoHaras } from './utils/historicoGestacao';
 import { gerarPdfRelatorio, gerarResumoRelatorio, nomePdfRelatorio } from './utils/pdfRelatorioVet';
 import { supabase } from './utils/supabase';
 import { ReproducaoScreen, resumoReproducaoMes } from './reproducao';
@@ -620,9 +621,9 @@ export function VeterinariaScreen({
 }) {
   const [secao, setSecao] = useState(initialSecao);
 
-  const gestantes = cavalos.filter(c => c.presente && (
-    c.categoria === 'Gestante' || (c.categorias || []).includes('Gestante') || c.gestacao?.dataCobricao
-  ));
+  // Mesma regra (e mesmo número) da aba Gestações: só as gestantes que
+  // estão no haras. Paridas e fora do haras ficam no Histórico.
+  const gestantes = useMemo(() => gestantesNoHaras(cavalos), [cavalos]);
 
   const agendaVac = useMemo(
     () => calcAgendaVac(protocolosVacinacao, cavalos, vacinacoesAnimais),
