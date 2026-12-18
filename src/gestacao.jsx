@@ -5,9 +5,9 @@ import { Icon } from './icons';
 import { norm, addDescartaveis } from './data';
 import { TopBar } from './screens';
 import { DESFECHOS, temGestacaoAtiva, validarDesfecho, encerrarGestacao, editarSinistro, podeDesfazer, desfazerDesfecho, diffDias, hojeIso } from './utils/desfechoGestacao';
-import { listarHistoricoGestacoes, periodoGestacional, cruzamentoDoHistorico, partoDoHistorico, editarAnotacoesHistorico, avaliacaoNeonatal, presaComoGestanteAposParto, corrigirGestanteAposParto } from './utils/historicoGestacao';
+import { listarHistoricoGestacoes, periodoGestacional, cruzamentoDoHistorico, partoDoHistorico, editarAnotacoesHistorico, avaliacaoNeonatal, presaComoGestanteAposParto, corrigirGestanteAposParto, mesTemDados, mesesComDadosHistorico, mesesDoAcompanhamentoHistorico, editarAcompanhamentoHistorico, nomesProprietarios } from './utils/historicoGestacao';
 import { calcAgendaVac, calcAgendaVerm } from './veterinaria';
-import { gerarPdfGestacaoDoElemento, nomePdfGestacao } from './utils/pdfGestacao';
+import { gerarPdfGestacaoDoElemento, nomePdfGestacao, nomePdfHistoricoGestacao } from './utils/pdfGestacao';
 
 // ── Helpers ───────────────────────────────────────────────────
 const pad2 = n => String(n).padStart(2, '0');
@@ -567,6 +567,10 @@ export function GestacaoPartosScreen({
   const [busca, setBusca] = useState('');
   // Item do histórico aberto: "cavaloId:indice".
   const [histSel, setHistSel] = useState(null);
+  // PDF da gestação aberta. Os elementos dele ficam na mesma posição nas
+  // duas telas (página e lista): voltar enquanto o PDF é gerado não
+  // interrompe a geração.
+  const pdfHist = usePdfHistorico();
   // Alertas do acompanhamento (placentite, FC, RCIU, migrar p/ maternidade…)
   // são controle veterinário: o proprietário não vê, para não criar alarde.
   const verAlertas = currentUser?.role !== 'proprietario';
@@ -634,39 +638,55 @@ export function GestacaoPartosScreen({
     const { c, h, indice } = histAberto;
     const desf = DESFECHOS[h.desfecho];
     const acoes = acoesDoHistorico(c, updateCavalo);
-    const subtitulo = desf
-      ? `${desf.label} em ${fmtDate(h.dataDesfecho)}`
-      : (h.dataParto ? `Parto em ${fmtDate(h.dataParto)}` : 'Gestação concluída');
+    const potro = h.potroId ? cavalos.find(cv => cv.id === h.potroId) : null;
+    const partoRel = partoDoHistorico(h, c, partos);
+    const gerarPdf = () => pdfHist.gerar(pedidoPdfHistorico({
+      c, h, potro, partoRel, insumos,
+      proprietarioNome: nomesProprietarios(c, proprietarios),
+    }));
     return (
-      <div>
-        <div style={{ position:'sticky', top:0, zIndex:10, background:'var(--bg)' }}>
-          <TopBar title={c.nome} subtitle={subtitulo} onBack={() => setHistSel(null)} />
-        </div>
-        <div style={{ padding:'14px 16px 90px' }}>
-          <div style={{ background:'var(--card)', border:'1px solid var(--line)', borderRadius:14, overflow:'hidden' }}>
-            <HistoricoGestacaoDetalhe
-              naPagina
-              entry={h}
-              egua={c}
-              potroExistente={h.potroId ? cavalos.find(cv => cv.id === h.potroId) : null}
-              partoRel={partoDoHistorico(h, c, partos)}
-              insumos={insumos}
-              setScreen={setScreen}
-              setSelected={setSelected}
-              podeDesfazer={!!updateCavalo && podeDesfazer(c, indice)}
-              motivoSemDesfazer={acoes.motivoSemDesfazer(indice)}
-              onDesfazer={() => acoes.desfazer(indice, () => setHistSel(null))}
-              podeEditar={!!updateCavalo && !!desf}
-              onEditar={(form) => acoes.editar(indice, form)}
-              onSalvarAnotacoes={updateCavalo ? (texto) => acoes.salvarAnotacoes(indice, texto) : null}
+      <>
+        {pdfHist.elementos}
+        <div>
+          <div style={{ position:'sticky', top:0, zIndex:10, background:'var(--bg)' }}>
+            <TopBar
+              title={c.nome}
+              subtitle={subtituloDoHistorico(h)}
+              onBack={() => setHistSel(null)}
+              action={<BotaoPdfTopo gerando={pdfHist.gerando} onClick={gerarPdf} />}
             />
           </div>
+          <div style={{ padding:'14px 16px 90px' }}>
+            <div style={{ background:'var(--card)', border:'1px solid var(--line)', borderRadius:14, overflow:'hidden' }}>
+              <HistoricoGestacaoDetalhe
+                key={histSel}
+                naPagina
+                entry={h}
+                egua={c}
+                potroExistente={potro}
+                partoRel={partoRel}
+                insumos={insumos}
+                setScreen={setScreen}
+                setSelected={setSelected}
+                podeDesfazer={!!updateCavalo && podeDesfazer(c, indice)}
+                motivoSemDesfazer={acoes.motivoSemDesfazer(indice)}
+                onDesfazer={() => acoes.desfazer(indice, () => setHistSel(null))}
+                podeEditar={!!updateCavalo && !!desf}
+                onEditar={(form) => acoes.editar(indice, form)}
+                onSalvarAnotacoes={updateCavalo ? (texto) => acoes.salvarAnotacoes(indice, texto) : null}
+                onSalvarMes={updateCavalo ? (mes, dados, sexagem) => acoes.salvarMes(indice, mes, dados, sexagem) : null}
+                ocultarAlertas={!verAlertas}
+              />
+            </div>
+          </div>
         </div>
-      </div>
+      </>
     );
   }
 
   return (
+    <>
+    {pdfHist.elementos}
     <div>
       <div style={{ position:'sticky', top:0, zIndex:10, background:'var(--bg)' }}>
         <TopBar title="Gestação e Partos" onBack={onBack || (() => setScreen('home'))} action={
@@ -741,6 +761,7 @@ export function GestacaoPartosScreen({
         )}
       </div>
     </div>
+    </>
   );
 }
 
@@ -1210,7 +1231,7 @@ export function EguaGestanteDetalheScreen({
       </div>
       <div style={{ paddingBottom:90 }}>
         {subTab === 'gestacao' && (
-          <GestacaoTab c={c} updateCavalo={updateCavalo} mes={mes} partos={partos} cavalos={cavalos} insumos={insumos} setScreen={setScreen} setSelected={setSelected} permiteRegistrarSinistro={permiteRegistrarSinistro} />
+          <GestacaoTab c={c} updateCavalo={updateCavalo} mes={mes} partos={partos} cavalos={cavalos} insumos={insumos} proprietarios={proprietarios} ocultarAlertas={currentUser?.role === 'proprietario'} setScreen={setScreen} setSelected={setSelected} permiteRegistrarSinistro={permiteRegistrarSinistro} />
         )}
         {subTab === 'alimentacao' && <AlimentacaoTab c={c} insumos={insumos} />}
         {subTab === 'acompanhamento' && <AcompanhamentoTab c={c} updateCavalo={updateCavalo} mesAtual={mes} addAviso={addAviso} addAtividade={addAtividade} currentUser={currentUser} />}
@@ -1261,7 +1282,7 @@ const AlimentacaoRow = ({ label, value, sub }) => (
 );
 
 // ── Aba Gestação ──────────────────────────────────────────────
-function GestacaoTab({ c, updateCavalo, mes, partos = [], cavalos = [], insumos = [], setScreen, setSelected, modoPdf = false, permiteRegistrarSinistro = false }) {
+function GestacaoTab({ c, updateCavalo, mes, partos = [], cavalos = [], insumos = [], proprietarios = [], ocultarAlertas = false, setScreen, setSelected, modoPdf = false, permiteRegistrarSinistro = false }) {
   const g = c.gestacao || {};
   const [dataCobricao, setDataCobricao] = useState(g.dataCobricao || '');
   const [pai, setPai] = useState(g.pai || '');
@@ -1397,7 +1418,7 @@ function GestacaoTab({ c, updateCavalo, mes, partos = [], cavalos = [], insumos 
       {/* Histórico gestacional — partos, abortos e natimortos. Fica fora
           do PDF: é controle veterinário interno. */}
       {!modoPdf && (
-        <HistoricoGestacional c={c} partos={partos} cavalos={cavalos} insumos={insumos} setScreen={setScreen} setSelected={setSelected} updateCavalo={updateCavalo} />
+        <HistoricoGestacional c={c} partos={partos} cavalos={cavalos} insumos={insumos} proprietarios={proprietarios} ocultarAlertas={ocultarAlertas || !updateCavalo} setScreen={setScreen} setSelected={setSelected} updateCavalo={updateCavalo} />
       )}
 
       {/* Encerrar sem parto: discreto de propósito, é exceção. */}
@@ -1415,18 +1436,181 @@ function GestacaoTab({ c, updateCavalo, mes, partos = [], cavalos = [], insumos 
   );
 }
 
+// ── PDF de uma gestação do histórico ──────────────────────────────
+// Mesma técnica do PDF da gestante: monta fora da tela uma cópia só
+// leitura com largura de celular, o html2canvas fotografa e vira um PDF
+// formato cupom. Quando fica pronto, abre a folha para compartilhar
+// (WhatsApp, e-mail…) ou salvar. O compartilhamento não dispara sozinho:
+// no iPhone ele precisa partir de um toque, e o PDF leva alguns segundos.
+function usePdfHistorico() {
+  const ref = useRef(null);
+  const [pedido, setPedido] = useState(null); // { conteudo, nomeArquivo, titulo }
+  const [pronto, setPronto] = useState(null); // { doc, nomeArquivo, titulo }
+  useEffect(() => {
+    if (!pedido) return undefined;
+    let vivo = true;
+    gerarPdfGestacaoDoElemento(ref.current)
+      .then(doc => { if (vivo) setPronto({ doc, nomeArquivo: pedido.nomeArquivo, titulo: pedido.titulo }); })
+      .catch(e => { if (vivo) window.alert('Erro ao gerar PDF: ' + (e?.message || 'desconhecido')); })
+      .finally(() => { if (vivo) setPedido(null); });
+    return () => { vivo = false; };
+  }, [pedido]);
+  const elementos = (
+    <>
+      {pedido && createPortal(
+        <div aria-hidden="true" style={{ position:'fixed', left:-10000, top:0, width:390, pointerEvents:'none' }}>
+          <div ref={ref} style={{ background:'var(--bg)', padding:'12px 0 6px', fontFamily:'var(--sans)', color:'var(--ink)' }}>
+            {pedido.conteudo}
+          </div>
+        </div>,
+        document.body
+      )}
+      {pronto && (
+        <FolhaPdfPronto
+          doc={pronto.doc}
+          nomeArquivo={pronto.nomeArquivo}
+          titulo={pronto.titulo}
+          onClose={() => setPronto(null)}
+        />
+      )}
+    </>
+  );
+  return {
+    gerando: !!pedido,
+    gerar: (p) => { if (!pedido) setPedido(p); },
+    elementos,
+  };
+}
+
+// Pedido de PDF de um item do histórico (conteúdo + nome do arquivo).
+function pedidoPdfHistorico({ c, h, proprietarioNome, potro, partoRel, insumos }) {
+  return {
+    nomeArquivo: nomePdfHistoricoGestacao(c, h),
+    titulo: `Histórico gestacional — ${c.nome}`,
+    conteudo: (
+      <PaginaPdfHistorico c={c} h={h} proprietarioNome={proprietarioNome} potro={potro} partoRel={partoRel} insumos={insumos} />
+    ),
+  };
+}
+
+// O que vai para o PDF: cabeçalho, a gestação inteira sem botões (meses do
+// acompanhamento abertos) e a data em que o PDF foi gerado.
+function PaginaPdfHistorico({ c, h, proprietarioNome, potro, partoRel, insumos = [] }) {
+  return (
+    <>
+      <TopBar title={c.nome} subtitle={subtituloDoHistorico(h)} />
+      <div style={{ padding:'12px 16px 4px' }}>
+        <div style={{ display:'flex', justifyContent:'space-between', alignItems:'baseline', gap:10, marginBottom:8 }}>
+          <span style={{ fontSize:11, fontWeight:700, color:'var(--accent)', textTransform:'uppercase', letterSpacing:'0.08em' }}>Histórico gestacional</span>
+          {proprietarioNome && <span style={{ fontSize:12, color:'var(--ink-2)', textAlign:'right' }}>Proprietário: {proprietarioNome}</span>}
+        </div>
+        <div style={{ background:'var(--card)', border:'1px solid var(--line)', borderRadius:14, overflow:'hidden' }}>
+          <HistoricoGestacaoDetalhe modoPdf naPagina entry={h} egua={c} potroExistente={potro} partoRel={partoRel} insumos={insumos} />
+        </div>
+        <div style={{ fontSize:10, color:'var(--ink-3)', textAlign:'center', marginTop:10 }}>
+          Gerado em {fmtDate(hojeIso())}
+        </div>
+      </div>
+    </>
+  );
+}
+
+// Folha com o PDF pronto. Vai direto para o <body> (por cima da barra
+// inferior, como a do sinistro).
+function FolhaPdfPronto({ doc, nomeArquivo, titulo, onClose }) {
+  const [compartilhando, setCompartilhando] = useState(false);
+  const salvar = () => { doc.save(nomeArquivo); onClose(); };
+  const compartilhar = () => {
+    let arquivo = null;
+    try { arquivo = new File([doc.output('blob')], nomeArquivo, { type: 'application/pdf' }); } catch (e) { arquivo = null; }
+    // Sem compartilhamento de arquivos (computador, navegador antigo): salva.
+    if (!arquivo || !navigator.share || !navigator.canShare?.({ files: [arquivo] })) { salvar(); return; }
+    setCompartilhando(true);
+    navigator.share({ files: [arquivo], title: titulo })
+      .then(onClose)
+      .catch(e => {
+        setCompartilhando(false);
+        // Cancelado: a folha fica aberta (dá para salvar em vez disso).
+        if (e?.name !== 'AbortError') salvar();
+      });
+  };
+  const botao = (primario) => ({
+    flex:1, display:'flex', flexDirection:'column', alignItems:'center', gap:6,
+    padding:'14px 8px', borderRadius:14, cursor: compartilhando ? 'default' : 'pointer',
+    border: primario ? 'none' : '1px solid var(--line)',
+    background: primario ? 'var(--accent)' : 'var(--soft)',
+    color: primario ? '#fff' : 'var(--ink)',
+    fontSize:13, fontWeight:700, fontFamily:'var(--sans)',
+    opacity: compartilhando ? 0.6 : 1,
+  });
+  return createPortal(
+    <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.45)', zIndex:10000, display:'flex', alignItems:'flex-end', justifyContent:'center', fontFamily:'var(--sans)' }}>
+      <div onClick={compartilhando ? undefined : onClose} style={{ position:'absolute', inset:0 }} />
+      <div role="dialog" aria-modal="true" aria-label="PDF pronto" style={{
+        position:'relative', background:'var(--card)', width:'100%', maxWidth:520,
+        borderRadius:'16px 16px 0 0', boxSizing:'border-box', boxShadow:'0 -4px 32px rgba(0,0,0,0.14)',
+        padding:'14px 18px calc(18px + env(safe-area-inset-bottom, 0px))',
+      }}>
+        <div style={{ width:36, height:4, borderRadius:2, background:'var(--line-2)', margin:'0 auto 14px' }} />
+        <div style={{ fontFamily:'var(--serif)', fontSize:20, color:'var(--ink)' }}>PDF pronto</div>
+        <div style={{ fontSize:12, color:'var(--ink-3)', marginTop:4, overflowWrap:'anywhere' }}>{nomeArquivo}</div>
+        <div style={{ display:'flex', gap:10, marginTop:16 }}>
+          <button onClick={compartilhar} disabled={compartilhando} style={botao(true)}>
+            <Icon name="share" size={20} color="#fff" />
+            {compartilhando ? 'Compartilhando…' : 'Compartilhar'}
+          </button>
+          <button onClick={salvar} disabled={compartilhando} style={botao(false)}>
+            <Icon name="download" size={20} color="var(--ink-2)" />
+            Salvar PDF
+          </button>
+        </div>
+        <button onClick={onClose} disabled={compartilhando} style={{ marginTop:10, width:'100%', background:'none', border:'none', padding:10, fontSize:13, color:'var(--ink-3)', cursor:'pointer', fontFamily:'var(--sans)' }}>
+          Fechar
+        </button>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// Botão "PDF" do topo da página (mesmo do topo da égua gestante).
+const BotaoPdfTopo = ({ gerando, onClick }) => (
+  <button
+    onClick={onClick}
+    disabled={gerando}
+    title="Gerar PDF desta gestação para compartilhar"
+    aria-label="Gerar PDF desta gestação"
+    style={{
+      padding:'7px 10px', borderRadius:8, border:'none', marginTop:4, flexShrink:0,
+      background:'var(--accent)', color:'#fff', fontSize:11, fontWeight:700,
+      cursor: gerando ? 'default' : 'pointer', opacity: gerando ? 0.6 : 1,
+      fontFamily:'var(--sans)', display:'flex', alignItems:'center', gap:4,
+    }}>
+    <Icon name="share" size={12} color="#fff" /> {gerando ? 'Gerando…' : 'PDF'}
+  </button>
+);
+
 // ── Histórico gestacional (partos, abortos e natimortos) ──────────
 // Usado na aba Gestação da égua gestante e na ficha do cavalo: depois de
 // um aborto a égua sai da lista de gestantes, e é na ficha que o registro
 // continua visível.
-export function HistoricoGestacional({ c, partos = [], cavalos = [], insumos = [], setScreen, setSelected, updateCavalo }) {
+export function HistoricoGestacional({
+  c, partos = [], cavalos = [], insumos = [], setScreen, setSelected, updateCavalo,
+  // Só para o cabeçalho do PDF.
+  proprietarios = [],
+  // Sem permissão de edição (proprietário), sem as classificações das medidas.
+  ocultarAlertas = !updateCavalo,
+}) {
   const [histExpandido, setHistExpandido] = useState(null); // index do card aberto
+  const pdfHist = usePdfHistorico();
   const hist = c?.historicoGestacional || [];
   if (!hist.length) return null;
   const acoes = acoesDoHistorico(c, updateCavalo);
+  const proprietarioNome = nomesProprietarios(c, proprietarios);
 
   return (
     <div style={{ marginBottom:14 }}>
+      {pdfHist.elementos}
       <div style={{ fontSize:11, fontWeight:700, color:'var(--ink-3)', textTransform:'uppercase', letterSpacing:'0.07em', marginBottom:8 }}>Histórico gestacional</div>
       {hist.map((h, i) => {
         const aberto = histExpandido === i;
@@ -1477,6 +1661,12 @@ export function HistoricoGestacional({ c, partos = [], cavalos = [], insumos = [
                 podeEditar={!!updateCavalo && !!desf}
                 onEditar={(form) => acoes.editar(i, form)}
                 onSalvarAnotacoes={updateCavalo ? (texto) => acoes.salvarAnotacoes(i, texto) : null}
+                onSalvarMes={updateCavalo ? (mes, dados, sexagem) => acoes.salvarMes(i, mes, dados, sexagem) : null}
+                ocultarAlertas={ocultarAlertas}
+                gerandoPdf={pdfHist.gerando}
+                onPdf={() => pdfHist.gerar(pedidoPdfHistorico({
+                  c, h, potro: potroExistente, partoRel, insumos, proprietarioNome,
+                }))}
               />
             )}
           </div>
@@ -1625,15 +1815,15 @@ const textoDifPrevisao = (d) => {
   return d > 0 ? `${dias} após a previsão` : `${dias} antes da previsão`;
 };
 
-// Mês com algum dado de verdade (mesma regra da aba Acompanhamento).
-const mesTemDadosHist = (mes, d) => {
-  if (!d) return false;
-  if (MESES_PALPACAO.has(mes)) return Array.isArray(d.palpacoes) && d.palpacoes.some(pp => pp && Object.values(pp).some(v => v && v !== ''));
-  return Object.values(d).some(v => v && v !== '');
+// "Parto em 13/04/2026", "Aborto em 01/09/2025" ou "Gestação concluída".
+const subtituloDoHistorico = (h) => {
+  const desf = DESFECHOS[h?.desfecho];
+  if (desf) return `${desf.label} em ${fmtDate(h.dataDesfecho)}`;
+  return h?.dataParto ? `Parto em ${fmtDate(h.dataParto)}` : 'Gestação concluída';
 };
 
-// Ações do histórico de uma égua (desfazer/corrigir sinistro e anotações),
-// compartilhadas pela ficha e pela aba Histórico.
+// Ações do histórico de uma égua (desfazer/corrigir sinistro, acompanhamento
+// e anotações), compartilhadas pela ficha e pela aba Histórico.
 function acoesDoHistorico(c, updateCavalo) {
   const hist = c?.historicoGestacional || [];
   return {
@@ -1660,6 +1850,14 @@ function acoesDoHistorico(c, updateCavalo) {
       updateCavalo(c.id, r.patch);
       return null;
     },
+    // Um mês do acompanhamento (no 4º mês, também a sexagem).
+    salvarMes: (i, mes, dados, sexagem) => {
+      if (!updateCavalo) return 'Sem permissão para editar.';
+      const r = editarAcompanhamentoHistorico(c, i, mes, dados, { sexagem });
+      if (r.erro) return r.erro;
+      updateCavalo(c.id, r.patch);
+      return null;
+    },
     motivoSemDesfazer: (i) => {
       if (!updateCavalo || !DESFECHOS[hist[i]?.desfecho] || podeDesfazer(c, i)) return null;
       if (temGestacaoAtiva(c)) return 'Para desfazer este registro, a égua não pode estar com outra gestação em andamento.';
@@ -1672,6 +1870,12 @@ function HistoricoGestacaoDetalhe({
   entry, egua, potroExistente, partoRel, insumos = [], setScreen, setSelected,
   podeDesfazer: permiteDesfazer = false, motivoSemDesfazer = null, onDesfazer,
   podeEditar = false, onEditar, onSalvarAnotacoes = null, naPagina = false,
+  // Acompanhamento: salvar um mês (sem ele, só leitura) e esconder as
+  // classificações das medidas (proprietário).
+  onSalvarMes = null, ocultarAlertas = false,
+  // PDF: botão dentro do detalhe (no acordeão da ficha; na página ele fica
+  // no topo) e a versão estática, sem botões, que vai para o PDF.
+  onPdf = null, gerandoPdf = false, modoPdf = false,
 }) {
   const desf = DESFECHOS[entry?.desfecho];
   const hoje = hojeIso();
@@ -1690,12 +1894,8 @@ function HistoricoGestacaoDetalhe({
     const erro = onEditar ? onEditar({ tipo: fTipo, data: fData, suspeita: fSusp, diagnostico: fDiag, observacoes: fObs }) : 'Sem permissão para editar.';
     if (erro) setErroEdicao(erro); else setEditando(false);
   };
-  const gc = entry?.gestacaoCompleta || {};
-  const acomp = gc.acompanhamento || {};
-  const mesesComDados = Object.keys(acomp)
-    .map(k => parseInt(k, 10))
-    .filter(k => Number.isFinite(k) && mesTemDadosHist(k, acomp[k]))
-    .sort((a, b) => a - b);
+  const acomp = entry?.gestacaoCompleta?.acompanhamento || {};
+  const mesesComDados = mesesComDadosHistorico(entry);
   const per = periodoGestacional(entry);
   const cruz = cruzamentoDoHistorico(entry, egua);
   const sexagemOpt = SEXAGEM_OPTIONS.find(o => o.value === entry?.sexagem);
@@ -1746,13 +1946,14 @@ function HistoricoGestacaoDetalhe({
         {potroExistente && <ResumoItem label="Potro" valor={potroExistente.nome} />}
       </div>
 
-      {/* Acompanhamento gestacional mês a mês (read-only) */}
+      {/* Acompanhamento gestacional: meses em acordeão e editáveis, como
+          na égua gestante. No PDF, só os meses com dados, todos abertos. */}
       <div style={secao}>
         <div style={tituloSecaoHist}>Acompanhamento gestacional</div>
-        {mesesComDados.length === 0 ? (
-          <div style={{ fontSize:12, color:'var(--ink-3)', fontStyle:'italic', padding:'4px 0' }}>
-            Nenhum dado de acompanhamento foi registrado nesta gestação.
-          </div>
+        {!modoPdf ? (
+          <AcompanhamentoHistorico entry={entry} onSalvarMes={onSalvarMes} ocultarAlertas={ocultarAlertas} />
+        ) : mesesComDados.length === 0 ? (
+          <SemAcompanhamento />
         ) : (
           mesesComDados.map(mesNum => (
             <MesHistoricoView key={mesNum} mes={mesNum} dados={acomp[mesNum]} />
@@ -1775,12 +1976,12 @@ function HistoricoGestacaoDetalhe({
           {!entry.suspeita && !entry.diagnostico && !entry.observacoes && (
             <div style={{ fontSize:12, color:'var(--ink-3)', fontStyle:'italic' }}>Sem suspeita, diagnóstico ou observações registrados.</div>
           )}
-          {podeEditar && !editando && (
+          {podeEditar && !modoPdf && !editando && (
             <button onClick={abrirEdicao} style={{ marginTop:6, background:'none', border:'none', padding:'6px 0', color:'var(--accent)', textDecoration:'underline', fontSize:12, cursor:'pointer', fontFamily:'var(--sans)' }}>
               {entry.diagnostico ? 'Corrigir sinistro' : 'Completar diagnóstico'}
             </button>
           )}
-          {podeEditar && editando && (
+          {podeEditar && !modoPdf && editando && (
             <div style={{ marginTop:6 }}>
               <CamposSinistro
                 tipo={fTipo} setTipo={setFTipo} data={fData} setData={setFData}
@@ -1799,14 +2000,14 @@ function HistoricoGestacaoDetalhe({
         </div>
       )}
 
-      {/* Relatório do parto */}
-      {temParto && (
+      {/* Relatório do parto (no PDF, só se o registro do parto existir) */}
+      {temParto && (!modoPdf || partoRel) && (
         <div style={secao}>
           <div style={tituloSecaoHist}>Relatório do parto</div>
           {partoRel
             ? <RelatorioPartoHistorico pt={partoRel} insumos={insumos} />
             : <div style={{ fontSize:12, color:'var(--ink-3)', fontStyle:'italic' }}>O registro deste parto não foi encontrado.</div>}
-          {(potroExistente || partoRel) && (
+          {!modoPdf && (potroExistente || partoRel) && (
             <div style={{ display:'flex', gap:8, marginTop:12 }}>
               {potroExistente && (
                 <button onClick={abrirPotro} style={{
@@ -1834,18 +2035,92 @@ function HistoricoGestacaoDetalhe({
       )}
 
       {/* Mais observações: anotações livres, feitas depois */}
-      <AnotacoesHistorico valor={entry.anotacoes || ''} onSalvar={onSalvarAnotacoes} />
+      <AnotacoesHistorico valor={entry.anotacoes || ''} onSalvar={modoPdf ? null : onSalvarAnotacoes} />
 
-      {desf && permiteDesfazer && onDesfazer && (
+      {onPdf && !modoPdf && (
+        <button onClick={onPdf} disabled={gerandoPdf} style={{
+          width:'100%', marginTop:14, padding:'10px 12px', borderRadius:10,
+          border:'1px solid var(--accent)', background:'var(--card)', color:'var(--accent)',
+          fontSize:13, fontWeight:700, cursor: gerandoPdf ? 'default' : 'pointer',
+          opacity: gerandoPdf ? 0.6 : 1, fontFamily:'var(--sans)',
+          display:'flex', alignItems:'center', justifyContent:'center', gap:6,
+        }}>
+          <Icon name="share" size={14} color="var(--accent)" />
+          {gerandoPdf ? 'Gerando PDF…' : 'PDF desta gestação'}
+        </button>
+      )}
+
+      {desf && !modoPdf && permiteDesfazer && onDesfazer && (
         <div style={{ textAlign:'center', paddingTop:12 }}>
           <button onClick={onDesfazer} style={{ background:'none', border:'none', padding:0, color:'var(--ink-3)', textDecoration:'underline', fontSize:12, cursor:'pointer', fontFamily:'var(--sans)' }}>
             Desfazer este registro de {desf.label.toLowerCase()}
           </button>
         </div>
       )}
-      {desf && !permiteDesfazer && motivoSemDesfazer && (
+      {desf && !modoPdf && !permiteDesfazer && motivoSemDesfazer && (
         <div style={{ fontSize:11, color:'var(--ink-3)', textAlign:'center', paddingTop:12 }}>{motivoSemDesfazer}</div>
       )}
+    </div>
+  );
+}
+
+const SemAcompanhamento = () => (
+  <div style={{ fontSize:12, color:'var(--ink-3)', fontStyle:'italic', padding:'4px 0' }}>
+    Nenhum dado de acompanhamento foi registrado nesta gestação.
+  </div>
+);
+
+// Acompanhamento de uma gestação concluída: os mesmos meses em acordeão da
+// égua gestante (palpações nos meses 0–2, ultrassom do 3º ao 11º), todos
+// fechados, sem "mês atual". Com permissão, cada mês é editável e tem o seu
+// "Salvar"; sem ela (proprietário), só os meses com dados.
+function AcompanhamentoHistorico({ entry, onSalvarMes = null, ocultarAlertas = false }) {
+  const [expandido, setExpandido] = useState(null);
+  const acomp = entry?.gestacaoCompleta?.acompanhamento || {};
+  const editavel = !!onSalvarMes;
+  const meses = editavel ? mesesDoAcompanhamentoHistorico(entry) : mesesComDadosHistorico(entry);
+  if (meses.length === 0) return <SemAcompanhamento />;
+  const salvar = (mes, dados, sexagem) => {
+    const erro = onSalvarMes(mes, dados, sexagem);
+    if (erro) window.alert(erro);
+  };
+  return (
+    <div>
+      {editavel && (
+        <div style={{ fontSize:12, color:'var(--ink-3)', marginBottom:10 }}>
+          Toque no mês para ver ou corrigir as medidas.
+        </div>
+      )}
+      {meses.map(mes => {
+        const alternar = () => setExpandido(expandido === mes ? null : mes);
+        return MESES_PALPACAO.has(mes) ? (
+          <MesPalpacoes
+            key={mes}
+            mes={mes}
+            mesAtual={null}
+            dados={acomp[mes] || { palpacoes: [] }}
+            expandido={expandido === mes}
+            temDados={mesTemDados(mes, acomp[mes])}
+            readOnly={!editavel}
+            onToggle={alternar}
+            onSalvar={(dados) => salvar(mes, dados)}
+          />
+        ) : (
+          <MesAcompanhamento
+            key={mes}
+            mes={mes}
+            mesAtual={null}
+            dados={acomp[mes] || { ...ACOMP_VAZIO }}
+            sexagemAtual={entry?.sexagem || ''}
+            expandido={expandido === mes}
+            temDados={mesTemDados(mes, acomp[mes])}
+            readOnly={!editavel}
+            ocultarAlertas={ocultarAlertas}
+            onToggle={alternar}
+            onSalvar={(dados, sexagem) => salvar(mes, dados, sexagem)}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -1956,14 +2231,15 @@ function MesHistoricoView({ mes, dados }) {
   if (isPalpacao) {
     const paps = Array.isArray(dados.palpacoes) ? dados.palpacoes : [];
     if (paps.length === 0) return null;
+    const simNao = (v) => ({ sim: 'Sim', nao: 'Não' }[v] || v);
     paps.forEach((p, idx) => {
       const itens = [];
       if (p.data) itens.push(['Data', fmtDate(p.data)]);
-      if (p.tamanhoVesicula) itens.push(['Tamanho vesícula', p.tamanhoVesicula]);
+      if (p.tamanhoVesicula) itens.push(['Tamanho da vesícula', p.tamanhoVesicula]);
       if (p.aspectoUterino) itens.push(['Aspecto uterino', p.aspectoUterino]);
-      if (p.presencaCL) itens.push(['CL', p.presencaCL]);
+      if (p.presencaCL) itens.push(['Presença de CL', simNao(p.presencaCL)]);
       if (p.iniciarProgesterona) itens.push(['Iniciar progesterona', 'Sim']);
-      if (p.batimentoCardiaco) itens.push(['Batimento cardíaco', p.batimentoCardiaco]);
+      if (p.batimentoCardiaco) itens.push(['Batimento cardíaco', simNao(p.batimentoCardiaco)]);
       if (p.obs) itens.push(['Observações', p.obs]);
       if (itens.length > 0) linhas.push({ subtitulo: `Palpação ${idx + 1}`, itens });
     });
@@ -1979,10 +2255,10 @@ function MesHistoricoView({ mes, dados }) {
     const largura = dados.orbitaLargura || dados.orbitaOcular;
     if (largura || dados.orbitaAltura || dados.orbitaVolume) {
       const partes = [];
-      if (largura) partes.push(`L ${largura}`);
-      if (dados.orbitaAltura) partes.push(`A ${dados.orbitaAltura}`);
-      if (dados.orbitaVolume) partes.push(`V ${dados.orbitaVolume}`);
-      itens.push(['Órbita ocular (mm)', partes.join(' · ')]);
+      if (largura) partes.push(`L ${largura} mm`);
+      if (dados.orbitaAltura) partes.push(`A ${dados.orbitaAltura} mm`);
+      if (dados.orbitaVolume) partes.push(`V ${dados.orbitaVolume} cm³`);
+      itens.push(['Órbita ocular', partes.join(' · ')]);
     }
     push('Aorta (mm)', dados.aorta);
     push('Freq. cardíaca (bpm)', dados.freqCardiaca);
