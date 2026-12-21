@@ -6490,6 +6490,22 @@ const ShareModal = ({ onClose, getPdf, fileName, summary, recipientEmail }) => {
 // ─────────────────────────────────────────────────────────────
 // FATURA DETALHE · pré-visualização do PDF
 // ─────────────────────────────────────────────────────────────
+// Aviso de fim de ano da fatura de dezembro/2026 (texto da usuária, sem o
+// cumprimento genérico dela: a mensagem abre com o cumprimento
+// personalizado do app). Só vale enquanto ainda é dezembro de 2026, porque
+// fala em "adiantar" o envio: some sozinho em janeiro, sem novo deploy.
+const AVISO_FIM_DE_ANO_2026 = [
+  'Passando para avisar que, excepcionalmente neste mês, estamos adiantando o envio da fatura de dezembro por conta das festas de fim de ano.',
+  '',
+  'Sabemos que muita gente viaja nesse período, e esse adiantamento nos ajuda a organizar os pagamentos aos nossos fornecedores de feno, ração e insumos, garantindo que não falte nada para os animais durante o recesso.',
+  '',
+  'Se puderem realizar o pagamento ainda esta semana, agradecemos muito. Caso prefiram, também podemos combinar uma data antes das festas — é só nos chamar por aqui.',
+  '',
+  'Agradecemos a compreensão e a parceria de sempre. Desejamos boas festas a você e à sua família! 🎄🎅🏻🤶🏻',
+].join('\n');
+const usaAvisoFimDeAno2026 = (ref, hojeIso = new Date().toLocaleDateString('sv-SE')) =>
+  ref?.ano === 2026 && ref?.mes === 12 && String(hojeIso).startsWith('2026-12');
+
 const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietarios = [], cavalos = [], insumos = [], movimentacoes = [], faturaRef, setFaturaRef, faturasFechadas = [], addFaturaFechada, removeFaturaFechada, currentUser, procedimentos = [], servicos = [], deleteRegistro, updateRegistro, deleteProcedimento, custosFixos = [], setMesRegistroDestino, empresaInfo = null }) => {
   const isProprietarioView = currentUser?.role === 'proprietario';
   const [shareOpen, setShareOpen] = useState(false);
@@ -6577,7 +6593,11 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
   const primeiroNome = (p.nome || '').trim().split(/\s+/)[0] || p.nome || '';
   const nomeEmpresa = empresa.nome || 'Epona Stud';
   const summary = [
-    `${saudacao}, ${primeiroNome}! 😊 Tudo bem por aí? Segue em anexo a fatura do mês de ${mesNome} do ${nomeEmpresa}.`,
+    // Em dezembro/2026: cumprimento personalizado, aviso de fim de ano e só
+    // então a frase do anexo, antes do resumo.
+    ...(usaAvisoFimDeAno2026(ref)
+      ? [`${saudacao}, ${primeiroNome}! 😊 Tudo bem por aí?`, ``, AVISO_FIM_DE_ANO_2026, ``, `Segue em anexo a fatura do mês de ${mesNome} do ${nomeEmpresa}.`]
+      : [`${saudacao}, ${primeiroNome}! 😊 Tudo bem por aí? Segue em anexo a fatura do mês de ${mesNome} do ${nomeEmpresa}.`]),
     ``,
     `*Fatura ${mesNome} ${ref.ano} — ${p.nome}*`,
     ``,
