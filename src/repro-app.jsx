@@ -8,6 +8,7 @@ import { TopBar } from './screens';
 import { trocarSenhaVetExterno } from './auth-vet-externo';
 import { calcFaturaRepro, calcFaturasExternas, dividirFatura, servicosPadrao, servicoTeParaResultado, servicoColetaSemen, INICIO_INSUMOS_DO_VET, INICIO_PROCEDIMENTOS_70_30, comEguasNaFatura, comSecoesQueFaltam, comDivisaoCompleta, textoComEgua } from './utils/faturaRepro';
 import { gerarPdfFaturaRepro, nomePdfFaturaRepro } from './utils/pdfFaturaRepro';
+import { inovulacoesPorEmbriaoDaCe, destinosDaCe } from './utils/embrioesCe';
 import { sendPush } from './utils/push';
 import { SwitcherContas } from './multiSessionUi';
 import { SaudacaoNatal } from './natal';
@@ -447,9 +448,10 @@ function filtrarAvisosParaMural(avisos, { currentUser, genealogicosRepro = [], h
 // Lista linear de embriões em acompanhamento. Duas fontes:
 //  - CE (coleta positiva de doadora nossa) — DGs D15/D45/D60
 //  - Inovulação (embrião em receptora nossa) — DGs D12/D15/D25/D45/D60
-// Deduplica: se uma inovulação tem ceOrigemId, a CE correspondente
-// NÃO entra (a inovulação é a visão "fresca" do mesmo embrião, pois
-// nós a transferimos).
+// Deduplica POR EMBRIÃO: o embrião da CE que foi inovulado numa receptora
+// nossa (inovulação com ceOrigemId) aparece pela inovulação; os outros
+// embriões da mesma coleta (ex.: o que foi para a central) continuam pela
+// CE. Antes a coleta inteira saía da lista e o embrião da central sumia.
 //
 // shape por item:
 //   { regId, embIdx, fonte: 'ce'|'inovulacao', dataColeta, dataInovulacao,
@@ -512,29 +514,36 @@ function embrioesEmAcompanhamento(registrosRepro = [], cavalosLookup = []) {
       && (!ate || x.dados.dataOvulacao <= ate))
     .map(x => x.dados.dataOvulacao)
     .sort((a, b) => b.localeCompare(a))[0] || null;
-  // IDs de CE que foram vinculadas via ceOrigemId em alguma inovulação:
-  // essas CEs são suprimidas da lista (a inovulação toma o lugar delas).
-  const ceLincadas = new Set(
-    registrosRepro
-      .filter(r => r.tipo === 'inovulacao_embriao' && r.dados?.ceOrigemId)
-      .map(r => r.dados.ceOrigemId),
-  );
+  // Qual embrião de cada CE cada inovulação vinculada (ceOrigemId)
+  // representa: esse embrião sai da CE e aparece pela inovulação.
+  const inovsPorCe = new Map();
+  for (const r of registrosRepro) {
+    if (r.tipo !== 'inovulacao_embriao' || !r.dados?.ceOrigemId) continue;
+    const id = r.dados.ceOrigemId;
+    if (!inovsPorCe.has(id)) inovsPorCe.set(id, []);
+    inovsPorCe.get(id).push(r);
+  }
+  const encaixes = new Map();
+  const encaixeDaCe = (ce) => {
+    if (!encaixes.has(ce.id)) encaixes.set(ce.id, inovulacoesPorEmbriaoDaCe(ce, inovsPorCe.get(ce.id) || []));
+    return encaixes.get(ce.id);
+  };
 
   for (const r of registrosRepro) {
     if (r.tipo !== 'transferencia_embriao') continue;
     if (r.dados?.resultado !== 'positivo') continue;
-    if (ceLincadas.has(r.id)) continue; // dedup: já tem inovulação linkada
     const d = r.dados || {};
     const qtd = Math.max(1, Number(d.qtdEmbrioes) || 1);
+    // Embriões desta coleta já acompanhados por uma inovulação vinculada
+    const inovuladosDaCe = encaixeDaCe(r).porPosicao;
     const egua = cavalosLookup.find(c => c.id === r.eguaId);
     const iaOrigem = iaOrigemDaCe(r);
     const garanhao = iaOrigem?.dados?.garanhao || '';
     const dataIa = iaOrigem?.data || null;
-    const destinosArr = Array.isArray(d.destinos) ? d.destinos :
-      (Array.isArray(d.receptoras) ? d.receptoras.map(nm => ({ tipo: 'egua', eguaNome: nm || '' })) :
-      (d.receptora ? [{ tipo: 'egua', eguaNome: d.receptora }] : []));
+    const destinosArr = destinosDaCe(d);
     const dgsArr = Array.isArray(d.dgsEmbrioes) ? d.dgsEmbrioes : [];
     for (let i = 0; i < qtd; i++) {
+      if (inovuladosDaCe.has(i)) continue; // aparece pela inovulação
       const usaRaiz = qtd === 1 && dgsArr.length === 0;
       const dgs = usaRaiz
         ? { dg15: d.dg15 || null, dg30: d.dg30 || null, dg45: d.dg45 || null, dg60: d.dg60 || null, receptora: d.receptora || null }
@@ -578,7 +587,16 @@ function embrioesEmAcompanhamento(registrosRepro = [], cavalosLookup = []) {
     let eguaDoadora = d.eguaDoadoraNome || '';
     let dataColeta = null;
     let dataIa = null;
+    // Posição deste embrião na coleta de origem ("embrião 1/2") e se ele
+    // sobra (mais inovulações que embriões → provável lançamento em dobro).
+    let posicaoCe = null;
+    let qtdCe = null;
+    let semPosicaoNaCe = false;
     if (ceOrigem) {
+      const enc = encaixeDaCe(ceOrigem);
+      for (const [pos, iv] of enc.porPosicao) if (iv.id === r.id) posicaoCe = pos;
+      semPosicaoNaCe = enc.semPosicao.some(iv => iv.id === r.id);
+      qtdCe = Math.max(1, Number(ceOrigem.dados?.qtdEmbrioes) || 1);
       dataColeta = ceOrigem.data;
       const eguaDoadoraReg = cavalosLookup.find(c => c.id === ceOrigem.eguaId);
       if (eguaDoadoraReg?.nome) eguaDoadora = eguaDoadoraReg.nome;
@@ -617,6 +635,7 @@ function embrioesEmAcompanhamento(registrosRepro = [], cavalosLookup = []) {
       status, concluido, qtdTotalEmbrioes: 1,
       pontosDg: [12, 15, 25, 45, 60], ...metaDg(d, [12, 15, 25, 45, 60]),
       ceOrigemId: d.ceOrigemId || null,
+      posicaoCe, qtdCe, semPosicaoNaCe,
       oculto: !!d.ocultoListaEmbrioes,
     });
   }
@@ -824,6 +843,17 @@ function patchDgEmbriao(registro, embIdx, patch) {
   return { ...registro, dados: d };
 }
 
+// "embrião 2/3" quando a coleta tem mais de um embrião. Na inovulação
+// vinculada, vale a posição do embrião na coleta de origem; a que sobra
+// (não corresponde a nenhum embrião livre da coleta) fica sem número.
+function rotuloEmbriao(item) {
+  const qtd = item.qtdCe || item.qtdTotalEmbrioes || 1;
+  if (qtd <= 1) return '';
+  if (item.semPosicaoNaCe) return `coleta de ${qtd} embriões`;
+  const pos = item.posicaoCe ?? item.embIdx ?? 0;
+  return `embrião ${pos + 1}/${qtd}`;
+}
+
 function PainelEmbrioesAcompanhamento({
   registrosRepro = [], eguasLookup = [], centraisRepro = [],
   updateRegistroReproducao, onEditarRegistro = null, deleteRegistroReproducao = null,
@@ -843,14 +873,27 @@ function PainelEmbrioesAcompanhamento({
   // o registro continua no caderno e na fatura.
   const todos = todosComOcultos.filter(e => !e.oculto);
   const ocultos = todosComOcultos.filter(e => e.oculto);
-  // Possível duplicado: mesmo embrião aparecendo 2× (ex.: duas inovulações
-  // da mesma coleta, ou mesmo garanhão × égua × data × receptora).
+  // Possível duplicado: mesmo embrião aparecendo 2× (ex.: inovulação lançada
+  // em dobro, ou mesmo garanhão × égua × data × receptora). Inovulações de
+  // embriões DIFERENTES da mesma coleta não são duplicadas: na coleta, só
+  // a inovulação que sobra (sem embrião livre) com mais itens visíveis do
+  // que embriões coletados. Remover um dos dois da lista tira o aviso.
   const chaveDup = (e) => e.ceOrigemId
     ? `ce:${e.ceOrigemId}`
     : `${e.fonte}|${e.garanhao}|${e.eguaDoadora}|${e.dataColeta || e.dataInovulacao || e.dataIa || ''}|${e.receptora}|${e.embIdx}`;
   const contDup = new Map();
   for (const e of todos) contDup.set(chaveDup(e), (contDup.get(chaveDup(e)) || 0) + 1);
-  const ehDuplicado = (e) => (contDup.get(chaveDup(e)) || 0) > 1;
+  // Itens visíveis de cada coleta: embriões da própria CE + inovulações ligadas
+  const visiveisDaCe = new Map();
+  for (const e of todos) {
+    const ceId = e.fonte === 'ce' ? e.regId : e.ceOrigemId;
+    if (ceId) visiveisDaCe.set(ceId, (visiveisDaCe.get(ceId) || 0) + 1);
+  }
+  const ehDuplicado = (e) => {
+    // Inovulação de coleta que não existe mais: 2 ligadas a ela = suspeita
+    if (!e.ceOrigemId || !e.qtdCe) return (contDup.get(chaveDup(e)) || 0) > 1;
+    return !!e.semPosicaoNaCe && (visiveisDaCe.get(e.ceOrigemId) || 0) > e.qtdCe;
+  };
   // Embriões ficam na lista até o fim da estação (regra do negócio;
   // "arquivar" ao fim da estação virá em fluxo futuro). Mostra todos,
   // ordenados por data de cobrição (mais recente em cima). Ativos e concluídos convivem — o badge
@@ -957,9 +1000,9 @@ function PainelEmbrioesAcompanhamento({
             <div style={{ display: 'flex', justifyContent: 'space-between', gap: 8, marginBottom: 4, flexWrap: 'wrap' }}>
               <div style={{ fontFamily: 'var(--serif)', fontSize: 14, color: 'var(--ink)' }}>
                 {item.garanhao || '—'} × {item.eguaDoadora}
-                {item.qtdTotalEmbrioes > 1 && (
+                {rotuloEmbriao(item) && (
                   <span style={{ fontSize: 10, color: 'var(--ink-3)', marginLeft: 6 }}>
-                    (embrião {item.embIdx + 1}/{item.qtdTotalEmbrioes})
+                    ({rotuloEmbriao(item)})
                   </span>
                 )}
                 {!item.oculto && ehDuplicado(item) && (
@@ -1121,7 +1164,7 @@ function PainelEmbrioesAcompanhamento({
             <div style={{ fontFamily: 'var(--serif)', fontSize: 19, marginBottom: 4 }}>Remover da lista</div>
             <div style={{ fontSize: 13, color: 'var(--ink-2)', marginBottom: 6 }}>
               {item.garanhao || '—'} × {item.eguaDoadora}
-              {item.qtdTotalEmbrioes > 1 ? ` (embrião ${item.embIdx + 1}/${item.qtdTotalEmbrioes})` : ''}
+              {rotuloEmbriao(item) ? ` (${rotuloEmbriao(item)})` : ''}
               {item.receptora ? ` · rec. ${item.receptora}` : ''}
             </div>
             <div style={{ fontSize: 12, color: 'var(--ink-3)', marginBottom: 6, lineHeight: 1.5 }}>
@@ -6890,15 +6933,17 @@ function ReproDashboard({ registrosRepro, eguasRepro, vetsExternos, servicos = [
       const d = ce.dados || {};
       const qtd = Math.max(1, Number(d.qtdEmbrioes) || 1);
       const dgsArr = Array.isArray(d.dgsEmbrioes) ? d.dgsEmbrioes : [];
-      const inovsDaCe = (registrosRepro || []).filter(r =>
-        r.tipo === 'inovulacao_embriao' && r.dados?.ceOrigemId === ce.id);
+      // Inovulação ligada a CADA embrião (o da central não tem inovulação)
+      const { porPosicao: inovPorEmbriao } = inovulacoesPorEmbriaoDaCe(ce, registrosRepro);
       for (let i = 0; i < qtd; i++) {
         const emb = (qtd === 1 && dgsArr.length === 0)
           ? { dg15: d.dg15 || null, dg30: d.dg30 || null, dg45: d.dg45 || null, dg60: d.dg60 || null }
           : (dgsArr[i] || {});
-        // DG+ do D15 em diante marcado na CE OU em alguma inovulação linkada
+        // DG+ do D15 em diante marcado na CE OU na inovulação deste embrião.
+        // Antes uma inovulação positiva contava para todos os embriões da coleta.
         const dg15DaCe = ['dg15', 'dg30', 'dg45', 'dg60'].some(k => emb[k] === 'positivo');
-        const dg15DaInov = inovsDaCe.some(iv => ['dg15', 'dg25', 'dg45', 'dg60'].some(k => iv.dados?.[k] === 'positivo'));
+        const inovDoEmb = inovPorEmbriao.get(i);
+        const dg15DaInov = !!inovDoEmb && ['dg15', 'dg25', 'dg45', 'dg60'].some(k => inovDoEmb.dados?.[k] === 'positivo');
         if (dg15DaCe || dg15DaInov) {
           embrioesDg15Linhas.push({
             key: `${ce.id}:${i}`, tipo: 'ce',
@@ -6957,16 +7002,17 @@ function ReproDashboard({ registrosRepro, eguasRepro, vetsExternos, servicos = [
     for (const ce of ces) {
       const d = ce.dados || {};
       const qtd = Math.max(1, Number(d.qtdEmbrioes) || 1);
-      const destinosArr = Array.isArray(d.destinos) ? d.destinos :
-        (Array.isArray(d.receptoras) ? d.receptoras.map(nm => ({ tipo: 'egua', eguaNome: nm || '' })) :
-        (d.receptora ? [{ tipo: 'egua', eguaNome: d.receptora }] : []));
+      const destinosArr = destinosDaCe(d);
       const dgsArr = Array.isArray(d.dgsEmbrioes) ? d.dgsEmbrioes : [];
+      const { porPosicao: inovPorEmbriao } = inovulacoesPorEmbriaoDaCe(ce, registrosRepro);
       // DG45+ marcados diretamente na CE
       for (let i = 0; i < qtd; i++) {
         const emb = (qtd === 1 && dgsArr.length === 0)
           ? { dg15: d.dg15 || null, dg45: d.dg45 || null, dg60: d.dg60 || null, receptora: d.receptora || null }
           : (dgsArr[i] || {});
         if (emb.dg45 !== 'positivo') continue;
+        // Mesmo embrião com DG45+ também na inovulação: conta só por ela
+        if (inovPorEmbriao.get(i)?.dados?.dg45 === 'positivo') continue;
         prenhezesLinhas.push({
           key: `${ce.id}:${i}`, tipo: 'ce',
           regId: ce.id, cavaloId: ce.eguaId, embIdx: i, qtd,
