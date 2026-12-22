@@ -3,6 +3,7 @@ import React, { useState, useMemo } from 'react';
 import { Icon } from './icons';
 import { TopBar } from './screens';
 import { arquivarGestacaoNoParto } from './utils/historicoGestacao';
+import { PREFIXO_PROC_PARTO, procAssistenciaParto, acharInsumoAssistencia, ehInsumoAssistenciaParto, ehItemAssistenciaParto, idProcConvertido, idProcPendente, idRegPendente } from './utils/cobrancasRepro';
 
 const NUTRICAO_VAZIO = { racaoId: '', racaoKgManha: 0, racaoKgTarde: 0, racaoKgDia: 0, comeAlmoco: false, racaoKgAlmoco: 0, oleoMlDia: 0, oleoMlManha: 0, oleoMlTarde: 0, salKromiumGManha: 0, salKromiumGTarde: 0, fenoKgDia: 0, suplementos: [] };
 
@@ -167,6 +168,41 @@ export function PartosScreen({ setScreen, setSelected, partos, cavalos, propriet
 // Lança o insumo do parto como registro da égua, para entrar na fatura do
 // proprietário (antes ficava só em partos.insumosUsados e nunca era cobrado).
 // Retorna o id do registro, guardado no item para permitir remover depois.
+// Assistência ao parto: lançada como PROCEDIMENTO, para sair em
+// "Procedimentos" na fatura. Sem addProcedimento (telas de outros apps),
+// cai no lançamento antigo como insumo, que a rotina de cobranças
+// pendentes converte depois.
+const novoIdProcParto = () => PREFIXO_PROC_PARTO + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+
+const lancarAssistenciaParto = ({ assistencia, eguaId, data, hora, addProcedimento, addRegistro }) => {
+  const base = { id: 'iu_base', insumoId: assistencia.id, qtd: 1, valorUnit: assistencia.valorVenda, fixo: true };
+  if (addProcedimento && eguaId) {
+    const procId = novoIdProcParto();
+    addProcedimento(procAssistenciaParto({ id: procId, eguaId, data, hora: hora || '', valor: assistencia.valorVenda }));
+    // registroId = id do procedimento, só como marca: a rotina de cobranças
+    // de uma versão anterior do app pula item com registroId (senão
+    // lançaria a assistência de novo como insumo).
+    return { ...base, procedimentoId: procId, registroId: procId };
+  }
+  return { ...base, registroId: lancarInsumoParto(addRegistro, { eguaId, insumoId: assistencia.id, qtd: 1, data }) };
+};
+
+// Apaga todas as cobranças de um item do parto. Na assistência, inclui as
+// que a rotina de cobranças pendentes pode ter criado em outro aparelho
+// (ids fixos) e o registro antigo convertido — este aparelho pode não ter
+// recebido essas mudanças ainda.
+const apagarCobrancasDoItem = (pt, u, { insumos, deleteRegistro, deleteProcedimento }) => {
+  const regs = new Set([u.registroId].filter(Boolean).map(String));
+  const procs = new Set([u.procedimentoId].filter(Boolean).map(String));
+  if (ehItemAssistenciaParto(u, insumos)) {
+    [u.registroIdConvertido, idRegPendente(pt.id, u.id)].filter(Boolean).forEach(id => regs.add(String(id)));
+    [idProcConvertido(pt.id, u.id), idProcPendente(pt.id, u.id)].forEach(id => procs.add(id));
+  }
+  // registroId com prefixo de procedimento é só a marca (não é registro).
+  if (deleteRegistro) regs.forEach(id => { if (!id.startsWith(PREFIXO_PROC_PARTO)) deleteRegistro(id); });
+  if (deleteProcedimento) procs.forEach(id => deleteProcedimento(id));
+};
+
 const lancarInsumoParto = (addRegistro, { eguaId, insumoId, qtd, data }) => {
   if (!addRegistro || !eguaId || !insumoId) return null;
   const registroId = 'r_parto_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
@@ -175,7 +211,7 @@ const lancarInsumoParto = (addRegistro, { eguaId, insumoId, qtd, data }) => {
   return registroId;
 };
 
-export function RegistrarPartoScreen({ setScreen, setSelected, cavalos, proprietarios, insumos, addCavalo, addParto, updateCavalo, addRegistro }) {
+export function RegistrarPartoScreen({ setScreen, setSelected, cavalos, proprietarios, insumos, addCavalo, addParto, updateCavalo, addRegistro, addProcedimento }) {
   const now = new Date();
   const [eguaId, setEguaId] = useState('');
   const [potroNome, setPotroNome] = useState('');
@@ -205,7 +241,7 @@ export function RegistrarPartoScreen({ setScreen, setSelected, cavalos, propriet
   };
   const registrarParto = async () => {
     const egua = cavalos.find(c => c.id === eguaId);
-    const assistencia = insumos.find(i => i.nome === 'Assistência ao Parto') || insumos.find(i => i.id === 'im8');
+    const assistencia = acharInsumoAssistencia(insumos);
 
     // Cria o potro, já vinculado à mãe e categoria "Potro ao pé"
     const potroId = await addCavalo({
@@ -245,14 +281,7 @@ export function RegistrarPartoScreen({ setScreen, setSelected, cavalos, propriet
       peso: '',
       obsAprumo: '',
       obsGerais: '',
-      insumosUsados: assistencia ? [{
-        id: 'iu_base',
-        insumoId: assistencia.id,
-        qtd: 1,
-        valorUnit: assistencia.valorVenda,
-        fixo: true,
-        registroId: lancarInsumoParto(addRegistro, { eguaId, insumoId: assistencia.id, qtd: 1, data }),
-      }] : [],
+      insumosUsados: assistencia ? [lancarAssistenciaParto({ assistencia, eguaId, data, hora, addProcedimento, addRegistro })] : [],
     });
 
     // Arquiva a gestação no histórico (com o acompanhamento) e a égua vira
@@ -350,7 +379,7 @@ export function RegistrarPartoScreen({ setScreen, setSelected, cavalos, propriet
 // ─────────────────────────────────────────────────────────────
 // DETALHE DO PARTO — 3 abas
 // ─────────────────────────────────────────────────────────────
-export function PartoDetalheScreen({ id, setScreen, partos, updateParto, deleteParto, cavalos, updateCavalo, deleteCavalo, proprietarios, insumos, addRegistro, deleteRegistro }) {
+export function PartoDetalheScreen({ id, setScreen, partos, updateParto, deleteParto, cavalos, updateCavalo, deleteCavalo, proprietarios, insumos, addRegistro, deleteRegistro, addProcedimento, deleteProcedimento }) {
   const pt = partos.find(p => p.id === id);
   const [subTab, setSubTab] = useState('dados');
   const [confirmando, setConfirmando] = useState(false);
@@ -394,7 +423,9 @@ export function PartoDetalheScreen({ id, setScreen, partos, updateParto, deleteP
     }
     if (pt.potroId) deleteCavalo(pt.potroId);
     // Desfazer o parto também remove as cobranças dos insumos lançados
-    if (deleteRegistro) (pt.insumosUsados || []).forEach(u => { if (u.registroId) deleteRegistro(u.registroId); });
+    // (inclusive as que a rotina de cobranças pendentes criou em outro
+    // aparelho com ids fixos e que este aparelho ainda não conhece).
+    (pt.insumosUsados || []).forEach(u => apagarCobrancasDoItem(pt, u, { insumos, deleteRegistro, deleteProcedimento }));
     deleteParto(pt.id);
     setScreen('partos');
   };
@@ -422,7 +453,7 @@ export function PartoDetalheScreen({ id, setScreen, partos, updateParto, deleteP
       />
       <div style={{ flex: 1, overflowY: 'auto', paddingBottom: 90 }}>
         {subTab === 'dados' && <DadosTab pt={pt} update={update} />}
-        {subTab === 'insumos' && <InsumosTab pt={pt} updateParto={updateParto} insumos={insumos} addRegistro={addRegistro} deleteRegistro={deleteRegistro} />}
+        {subTab === 'insumos' && <InsumosTab pt={pt} updateParto={updateParto} insumos={insumos} addRegistro={addRegistro} deleteRegistro={deleteRegistro} addProcedimento={addProcedimento} deleteProcedimento={deleteProcedimento} />}
         {subTab === 'relatorio' && (
           <>
             <RelatorioTab pt={pt} egua={egua} potro={potro} prop={prop} insumos={insumos} updateParto={updateParto} />
@@ -589,7 +620,7 @@ function DadosTab({ pt, update }) {
 }
 
 // ── Aba Insumos ───────────────────────────────────────────────
-function InsumosTab({ pt, updateParto, insumos, addRegistro, deleteRegistro }) {
+function InsumosTab({ pt, updateParto, insumos, addRegistro, deleteRegistro, addProcedimento, deleteProcedimento }) {
   const [insumoSel, setInsumoSel] = useState('');
   const [qtd, setQtd] = useState('1');
   const [mostrarAdd, setMostrarAdd] = useState(false);
@@ -601,14 +632,26 @@ function InsumosTab({ pt, updateParto, insumos, addRegistro, deleteRegistro }) {
 
   const handleAdd = () => {
     if (!insumoSel || !qtd || parseFloat(qtd) <= 0) return;
+    const q = parseFloat(qtd);
     const newItem = {
       id: 'iu_' + Date.now(),
       insumoId: insumoSel,
-      qtd: parseFloat(qtd),
+      qtd: q,
       valorUnit: insumoObj.valorVenda,
       fixo: false,
-      registroId: lancarInsumoParto(addRegistro, { eguaId: pt.eguaId, insumoId: insumoSel, qtd: parseFloat(qtd), data: pt.data }),
     };
+    // Assistência ao parto sai em "Procedimentos" na fatura, também quando
+    // é acrescentada à mão aqui.
+    // Só onde os insumos do parto são cobrados (addRegistro) e onde dá para
+    // apagar o procedimento depois (deleteProcedimento).
+    if (ehInsumoAssistenciaParto(insumoObj) && addProcedimento && deleteProcedimento && addRegistro && pt.eguaId) {
+      const procId = novoIdProcParto();
+      addProcedimento(procAssistenciaParto({ id: procId, eguaId: pt.eguaId, data: pt.data, hora: pt.hora || '', valor: (Number(insumoObj.valorVenda) || 0) * q }));
+      newItem.procedimentoId = procId;
+      newItem.registroId = procId; // marca (ver lancarAssistenciaParto)
+    } else {
+      newItem.registroId = lancarInsumoParto(addRegistro, { eguaId: pt.eguaId, insumoId: insumoSel, qtd: q, data: pt.data });
+    }
     updateParto(pt.id, { insumosUsados: [...pt.insumosUsados, newItem] });
     setInsumoSel('');
     setQtd('1');
@@ -617,7 +660,7 @@ function InsumosTab({ pt, updateParto, insumos, addRegistro, deleteRegistro }) {
 
   const handleRemove = (uid) => {
     const item = pt.insumosUsados.find(u => u.id === uid);
-    if (item?.registroId && deleteRegistro) deleteRegistro(item.registroId);
+    if (item) apagarCobrancasDoItem(pt, item, { insumos, deleteRegistro, deleteProcedimento });
     updateParto(pt.id, { insumosUsados: pt.insumosUsados.filter(u => u.id !== uid) });
   };
 

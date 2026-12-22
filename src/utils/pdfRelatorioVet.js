@@ -1,4 +1,5 @@
 import { jsPDF } from 'jspdf';
+import { NOMES_SERVICOS_INTERNOS } from './cobrancasRepro';
 
 export function gerarPdfRelatorio({ cavalo, mesLabel, notas, medsMes, regsMes, procsMes, insumos, servicos, deltaPeso, deltaAltura, empresa = {} }) {
   const doc = new jsPDF({ unit: 'mm', format: 'a4', orientation: 'portrait' });
@@ -156,7 +157,7 @@ export function gerarPdfRelatorio({ cavalo, mesLabel, notas, medsMes, regsMes, p
       doc.setFont('helvetica', 'normal');
       doc.setFontSize(10);
       doc.setTextColor(42, 40, 32);
-      write(`${fmtData(p.data)}  ·  ${sv?.nome || p.servicoId}${p.nota ? ' — ' + p.nota : ''}`, L, y);
+      write(`${fmtData(p.data)}  ·  ${sv?.nome || NOMES_SERVICOS_INTERNOS[p.servicoId] || 'Procedimento'}${p.nota ? ' — ' + p.nota : ''}`, L, y);
       y += 6;
     });
   }
@@ -217,7 +218,7 @@ export function gerarResumoRelatorio({ cavalo, mesLabel, notas, medsMes, regsMes
     lines.push('🔬 PROCEDIMENTOS REALIZADOS');
     procsMes.forEach(p => {
       const sv = (servicos || []).find(s => s.id === p.servicoId);
-      lines.push(`• ${fmtData(p.data)} · ${sv?.nome || p.servicoId}${p.nota ? ' — ' + p.nota : ''}`);
+      lines.push(`• ${fmtData(p.data)} · ${sv?.nome || NOMES_SERVICOS_INTERNOS[p.servicoId] || 'Procedimento'}${p.nota ? ' — ' + p.nota : ''}`);
     });
   }
 

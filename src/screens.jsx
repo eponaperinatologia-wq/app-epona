@@ -3,7 +3,7 @@ import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Icon, CATEGORIA_ICONS } from './icons';
 import { getEmpresa, saveEmpresa, isProprietarioProprio, getProprietarioProprioId } from './utils/empresa';
 import { gerarPdfFatura, nomePdfFatura } from './utils/pdfFatura';
-import { NOMES_SERVICOS_INTERNOS } from './utils/cobrancasRepro';
+import { NOMES_SERVICOS_INTERNOS, SERVICO_ASSISTENCIA_PARTO, custoAssistenciaParto, qtdAssistenciaDoProcedimento } from './utils/cobrancasRepro';
 import { kgPorSacoDe } from './utils/pedidoRacao';
 import { baseRateioMes, chaveMes } from './utils/custoOperacional';
 // Import circular com gestacao.jsx (que importa TopBar daqui): seguro porque
@@ -5752,7 +5752,7 @@ const EstoqueSubScreen = ({ cavalos = [], insumos = [], estoqueCompras = [], add
 // ─────────────────────────────────────────────────────────────
 // NOSSOS CUSTOS · cavalos do Epona Stud (próprios e cota em compartilhados)
 // ─────────────────────────────────────────────────────────────
-const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [], insumos = [], movimentacoes = [], procedimentos = [], custosFixos = [], custoOperacional = null, faturaRef }) => {
+const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [], insumos = [], movimentacoes = [], procedimentos = [], custosFixos = [], custoOperacional = null, faturaRef, partos = [] }) => {
   const hoje = new Date();
   const [ref, setRef] = useState(faturaRef || { ano: hoje.getFullYear(), mes: hoje.getMonth() + 1 });
   const empresa = getEmpresa();
@@ -5820,7 +5820,9 @@ const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [
       const d = new Date(p.data + 'T12:00:00');
       return d.getFullYear() === ref.ano && d.getMonth() + 1 === ref.mes;
     });
-    const procsBruto = procsCav.reduce((s, p) => s + (p.total || 0), 0);
+    // Assistência ao parto entra pelo custo do insumo (como quando era
+    // lançada como insumo), não pelo preço cobrado do proprietário.
+    const procsBruto = procsCav.reduce((s, p) => s + (p.servicoId === SERVICO_ASSISTENCIA_PARTO ? custoAssistenciaParto(p, insumos, qtdAssistenciaDoProcedimento(p, partos)) : (p.total || 0)), 0);
     const procsCota = procsBruto * minhaCota;
 
     // Custo fixo cota (cavalos potro ao pé não pagam custo fixo)
@@ -5910,7 +5912,7 @@ const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [
   );
 };
 
-const FinanceiroScreen = ({ setScreen, setSelected, registros, insumos, proprietarios, cavalos, movimentacoes, faturaRef, setFaturaRef, faturasFechadas, procedimentos, servicos, lancamentos = [], addLancamento, updateLancamento, deleteLancamento, recorrencias = [], addRecorrencia, deleteRecorrencia, updateRecorrencia, estoqueCompras = [], addEstoqueCompra, deleteEstoqueCompra, currentUser, custosFixos = [], custoOperacional = null, avisoValorFixo = null, onTentarValorFixo = null, updateCustoFixo, deleteCustoFixo, proprietariosTodos, cavalosTodos, empresaInfo = null, updateEmpresaInfo = null }) => {
+const FinanceiroScreen = ({ partos = [], setScreen, setSelected, registros, insumos, proprietarios, cavalos, movimentacoes, faturaRef, setFaturaRef, faturasFechadas, procedimentos, servicos, lancamentos = [], addLancamento, updateLancamento, deleteLancamento, recorrencias = [], addRecorrencia, deleteRecorrencia, updateRecorrencia, estoqueCompras = [], addEstoqueCompra, deleteEstoqueCompra, currentUser, custosFixos = [], custoOperacional = null, avisoValorFixo = null, onTentarValorFixo = null, updateCustoFixo, deleteCustoFixo, proprietariosTodos, cavalosTodos, empresaInfo = null, updateEmpresaInfo = null }) => {
   const isAdmin = currentUser?.role === 'admin';
   const [subTab, setSubTab] = useState('faturas');
   const subTabs = isAdmin
@@ -5955,7 +5957,7 @@ const FinanceiroScreen = ({ setScreen, setSelected, registros, insumos, propriet
         <LancamentosSubScreen tipo="saida" lancamentos={lancamentos} addLancamento={addLancamento} updateLancamento={updateLancamento} deleteLancamento={deleteLancamento} recorrencias={recorrencias} addRecorrencia={addRecorrencia} deleteRecorrencia={deleteRecorrencia} updateRecorrencia={updateRecorrencia} custosFixos={custosFixos} updateCustoFixo={updateCustoFixo} deleteCustoFixo={deleteCustoFixo} setScreen={setScreen} />
       )}
       {subTab === 'nossos' && isAdmin && (
-        <NossosCustosSubScreen proprietarios={proprietarios} cavalos={cavalos} registros={registros} insumos={insumos} movimentacoes={movimentacoes} procedimentos={procedimentos} custosFixos={custosFixos} custoOperacional={custoOperacional} faturaRef={faturaRef} />
+        <NossosCustosSubScreen proprietarios={proprietarios} cavalos={cavalos} registros={registros} insumos={insumos} movimentacoes={movimentacoes} procedimentos={procedimentos} custosFixos={custosFixos} custoOperacional={custoOperacional} faturaRef={faturaRef} partos={partos} />
       )}
       {subTab === 'grafico' && isAdmin && (
         <GraficoFinanceiroSubScreen lancamentos={lancamentos} custosFixos={custosFixos} faturasFechadas={faturasFechadas} cavalos={cavalos} />
