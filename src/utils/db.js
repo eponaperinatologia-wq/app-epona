@@ -355,6 +355,8 @@ export const fromDbProcedimento = r => {
   // Recupera o servicoId sintético pra procedimentos auto-gerados pela
   // cobrança do caderno de reprodução (id do registro começa com rrhp_).
   const isReproHaras = !r.servico_id && typeof r.id === 'string' && r.id.startsWith('rrhp_');
+  // Assistência ao parto: procedimento sem serviço no catálogo, id pparto_.
+  const isAssistParto = !r.servico_id && typeof r.id === 'string' && r.id.startsWith('pparto_');
   const nota = String(r.nota || '');
   const reproServicoId = isReproHaras
     ? (/insemina/i.test(nota) ? '__repro_haras_ia__'
@@ -363,7 +365,7 @@ export const fromDbProcedimento = r => {
     : null;
   return {
     id: r.id, cavaloId: r.cavalo_id,
-    servicoId: r.servico_id || reproServicoId || (isExamesLab ? '__exames_lab__' : null),
+    servicoId: r.servico_id || reproServicoId || (isAssistParto ? '__assistencia_parto__' : null) || (isExamesLab ? '__exames_lab__' : null),
     valorServico: Number(r.valor_servico) || 0,
     descartaveisObrigatorios: r.descartaveis_obrigatorios || [],
     insumosAdicionais: r.insumos_adicionais || [],
@@ -572,6 +574,7 @@ const SERVICO_IDS_SINTETICOS = new Set([
   '__exames_lab__',
   '__repro_haras_ia__',
   '__repro_haras_ce__',
+  '__assistencia_parto__',
 ]);
 export const toDbProcedimento = p => ({
   id: p.id, cavalo_id: p.cavaloId,

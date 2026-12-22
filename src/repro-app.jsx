@@ -9867,6 +9867,7 @@ export function ReproApp({
       proprietarios={propRepro}
       insumos={insumosRepro}
       addProcedimento={vetBundle.addProcedimento}
+      deleteProcedimento={vetBundle.deleteProcedimento}
     />;
   } else if (screen === 'repro-vet') {
     // Veterinária completa no repro — reusa a mesma VeterinariaScreen

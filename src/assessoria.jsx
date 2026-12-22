@@ -1519,6 +1519,7 @@ export function VisitaDetalhe({
           proprietarios={vb.proprietarios || proprietarios}
           insumos={vb.insumos || []}
           addProcedimento={vb.addProcedimento}
+          deleteProcedimento={vb.deleteProcedimento}
         />
       );
     }
