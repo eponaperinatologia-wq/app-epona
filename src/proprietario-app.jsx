@@ -357,6 +357,9 @@ export function ProprietarioApp({
   nutricaoOrdem = [],
   // Resumo para o custo fixo rateado (RPC dados_rateio_proprietario).
   rateio = null,
+  // Valor fixo do custo operacional (configuracoes 'custo_operacional'):
+  // quando vale no mês, substitui as saídas que vêm no resumo acima.
+  custoOperacional = null,
   // Bundle de dados veterinários pra alimentar a aba "Cuidados". Repassados
   // do app.jsx pra evitar 40 props sem sentido no shell.
   vetData = {},
@@ -412,14 +415,18 @@ export function ProprietarioApp({
       })),
     };
   }, [rateio, cavalosHaras, movimentacoes, custosFixos]);
+  // O valor fixo é dividido por TODOS os cavalos do haras: sem o resumo do
+  // rateio (só os cavalos deste cliente), a cota sairia o valor inteiro.
+  const custoOperacionalFatura = rateio && (rateio.cavalos || []).length > 0 ? custoOperacional : null;
   const faturaTotalEstimada = useMemo(() => {
     if (faturaFechadaAtual) return faturaFechadaAtual.total || 0;
     const r = calcFaturaProprietario(currentUser.id, refAtual, {
       cavalos: baseFatura.cavalos, registros, procedimentos, servicos, insumos,
       movimentacoes: baseFatura.movimentacoes, custosFixos: baseFatura.custosFixos,
+      custoOperacional: custoOperacionalFatura,
     });
     return r.total || 0;
-  }, [faturaFechadaAtual, currentUser.id, baseFatura, registros, procedimentos, servicos, insumos, refAtual]);
+  }, [faturaFechadaAtual, currentUser.id, baseFatura, custoOperacionalFatura, registros, procedimentos, servicos, insumos, refAtual]);
 
   const goHome = () => { setScreen('proprietario-home'); setTab('home'); };
 
@@ -521,7 +528,7 @@ export function ProprietarioApp({
         currentUser={{ ...currentUser, role: 'proprietario' }}
         procedimentos={procedimentos} servicos={servicos}
         deleteRegistro={null} updateRegistro={null} deleteProcedimento={null}
-        custosFixos={baseFatura.custosFixos} setMesRegistroDestino={null}
+        custosFixos={baseFatura.custosFixos} custoOperacional={custoOperacionalFatura} setMesRegistroDestino={null}
       />
     );
   } else if (screen === 'proprietario-parto') {

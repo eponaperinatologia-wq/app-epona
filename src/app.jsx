@@ -98,6 +98,7 @@ import {
 } from './utils/multiSession';
 import { carregarMeuAcesso, completarCadastroProprietario, carregarDadosRateio } from './auth-conta';
 import { DecoracaoHalloween } from './halloween';
+import { ID_CONFIG_CUSTO_OPERACIONAL, ID_DETALHE_CUSTO_OPERACIONAL, totaisDaLinha, detalheDaLinha, ehLinhaDetalheCustoOperacional, gravarValorFixo, totaisDoDetalhe, totaisIguais, salariosDoCadastro, divergenciaSalarios } from './utils/custoOperacional';
 
 const TWEAKS_DEFAULTS = /*EDITMODE-BEGIN*/{
   "density": "comfortable",
@@ -147,6 +148,21 @@ function AppEpona() {
   const [recorrencias, setRecorrencias] = useState([]);
   const [estoqueCompras, setEstoqueCompras] = useState([]);
   const [empresaInfo, setEmpresaInfo] = useState({});
+  // Valor fixo do custo operacional rateado. detalheCO = salários,
+  // encargos, outros e adicional (linha especial de custos_fixos; null se
+  // nunca foi configurado) — é a fonte da verdade e o admin fatura por
+  // ele. custoOperacional = cópia só dos totais por versão (configuracoes
+  // 'custo_operacional'), para os outros perfis, como a estimativa do app
+  // do proprietário.
+  const [custoOperacional, setCustoOperacional] = useState(null);
+  const [detalheCO, setDetalheCO] = useState(null);
+  // Cada gravação do valor fixo invalida leituras que já estavam em curso
+  // (senão uma resposta atrasada desfaria o que acabou de ser salvo).
+  const geracaoValorFixoRef = useRef(0);
+  const papelRef = useRef(null);
+  papelRef.current = currentUser?.role;
+  // true quando a leitura falhou: não fecha fatura nem regrava a config às cegas.
+  const [custoOperacionalErro, setCustoOperacionalErro] = useState(false);
   const [nutricaoOrdem, setNutricaoOrdem] = useState([]);
   const [protocolosVacinacao, setProtocolosVacinacao] = useState([]);
   const [campanhasVacinacao, setCampanhasVacinacao] = useState([]);
@@ -307,7 +323,7 @@ const loadAllData = async (user = currentUser) => {
       progProgramasData, progAplicacoesData,
       vetsExternosData, locaisReproData, centraisReproData, orcamentosReproData, genealogicosReproData, vetKmLocaisData,
       avisosReproData, faturasReproData, ajustesFaturasReproData,
-      contratosAssessoriaData, visitasClinicasData, botijaoReproData,
+      contratosAssessoriaData, visitasClinicasData, botijaoReproData, custoOperacionalResult,
     ] = await Promise.all([
       fetchAll('cavalos', fromDbCavalo),
       carregarProprietarios(),
@@ -366,6 +382,7 @@ const loadAllData = async (user = currentUser) => {
       fetchAll('contratos_assessoria', fromDbContratoAssessoria),
       fetchAll('visitas_clinicas', fromDbVisitaClinica),
       user?.role === 'repro' ? carregarBotijaoRepro() : Promise.resolve({ rows: [], aviso: null }),
+      supabase.from('configuracoes').select('*').eq('id', ID_CONFIG_CUSTO_OPERACIONAL).maybeSingle().then(res => res).catch(e => ({ data: null, error: e })),
     ]);
     setCavalos(cavalosData || []);
     let proprietariosVisiveis = propsData || [];
@@ -409,7 +426,9 @@ const loadAllData = async (user = currentUser) => {
     setPalhetasRepro(botijaoReproData.rows.filter(r => r.tipo === TIPO_PALHETA_BOTIJAO));
     setMovimentosBotijaoRepro(botijaoReproData.rows.filter(r => r.tipo === TIPO_MOVIMENTO_BOTIJAO));
     setBotijaoReproAviso(botijaoReproData.aviso);
-    setCustosFixos(custosFixosData || []);
+    setCustosFixos((custosFixosData || []).filter(c => !ehLinhaDetalheCustoOperacional(c)));
+    const linhaDetalheCO = (custosFixosData || []).find(ehLinhaDetalheCustoOperacional);
+    setDetalheCO(linhaDetalheCO ? detalheDaLinha(linhaDetalheCO) : null);
     setEmergencias(emergenciasData || []);
     setEmergMedicacoes(emergMedData || []);
     setEmergAgendas(emergAgeData || []);
@@ -497,6 +516,13 @@ const loadAllData = async (user = currentUser) => {
       lansParaDeletar.forEach(id => dbDelete('financeiro_lancamentos', id));
     }
     setEmpresaInfo(fromDbConfiguracao(configResult?.data));
+    // Sem a linha (ainda não configurado) → sem valor fixo, regra antiga.
+    // Erro na leitura → marca, para o fechamento automático não congelar a
+    // fatura com a regra errada.
+    const erroCustoOperacional = !custoOperacionalResult || !!custoOperacionalResult.error;
+    if (erroCustoOperacional) console.warn('custo operacional fixo:', custoOperacionalResult?.error);
+    setCustoOperacionalErro(erroCustoOperacional);
+    setCustoOperacional(erroCustoOperacional ? null : totaisDaLinha(custoOperacionalResult.data));
     setNutricaoOrdem(configResult?.data?.nutricao_ordem || []);
   } catch (err) {
     console.error('Erro ao carregar dados:', err);
@@ -620,6 +646,13 @@ const loadAllData = async (user = currentUser) => {
       .on('postgres_changes', { event: '*', schema: 'public', table: 'configuracoes' }, ({ eventType: et, new: n }) => {
         if ((et === 'INSERT' || et === 'UPDATE') && n?.id === 'global') {
           setEmpresaInfo(fromDbConfiguracao(n));
+        }
+        if ((et === 'INSERT' || et === 'UPDATE') && n?.id === ID_CONFIG_CUSTO_OPERACIONAL) {
+          setCustoOperacional(totaisDaLinha(n));
+          setCustoOperacionalErro(false);
+          // O detalhe (custos_fixos) não tem realtime: outro aparelho do
+          // admin acabou de salvar, então relê para faturar pelo valor novo.
+          if (papelRef.current === 'admin') lerDetalheValorFixo();
         }
       })
       .on('postgres_changes', { event: '*', schema: 'public', table: 'faturas_repro' }, ({ eventType: et, new: n, old: o }) => {
@@ -2278,6 +2311,82 @@ const loadAllData = async (user = currentUser) => {
     dbUpsert('configuracoes', toDbConfiguracao(data));
   };
 
+  // ── Valor fixo do custo operacional (rateio) ─────────────────
+  // Gravação direto no banco (sem fila offline) e a partir do que está no
+  // banco, não do estado deste aparelho: assim um aparelho desatualizado
+  // ou uma gravação reenviada depois não apaga o que outro salvou.
+  // op(detalheAtual) → novo detalhe. Devolve { ok, erro?, parcial? }.
+  const aplicarValorFixo = async (op) => {
+    if (currentUser?.role !== 'admin') return { ok: false, erro: 'Só o administrador muda o valor fixo.' };
+    geracaoValorFixoRef.current += 1;
+    const r = await gravarValorFixo({
+      lerDetalhe: () => supabase.from('custos_fixos').select('*').eq('id', ID_DETALHE_CUSTO_OPERACIONAL).maybeSingle(),
+      gravarDetalhe: (linha) => supabase.from('custos_fixos').upsert(linha),
+      gravarTotais: (linha) => supabase.from('configuracoes').upsert(linha),
+    }, op);
+    if (r.detalhe) setDetalheCO(r.detalhe);
+    if (r.ok) {
+      setCustoOperacional(r.totais);
+      setCustoOperacionalErro(false);
+      return { ok: true };
+    }
+    const erro = {
+      ler: 'Sem conexão com o banco agora. Tente de novo em instantes.',
+      op: r.erro || 'Não consegui montar o valor fixo.',
+      detalhe: 'O banco não aceitou salvar o valor fixo. Nada foi alterado.',
+      totais: 'A alteração foi salva e já vale nas faturas, mas ainda não chegou ao app dos proprietários. Toque em "Enviar de novo" no aviso.',
+    }[r.etapa];
+    return { ok: false, parcial: r.etapa === 'totais', erro };
+  };
+  const lerDetalheValorFixo = async () => {
+    const geracao = geracaoValorFixoRef.current;
+    const d = await supabase.from('custos_fixos').select('*').eq('id', ID_DETALHE_CUSTO_OPERACIONAL).maybeSingle()
+      .then(x => x, e => ({ error: e }));
+    if (d.error || geracao !== geracaoValorFixoRef.current) return false;
+    setDetalheCO(d.data ? detalheDaLinha(d.data) : null);
+    return true;
+  };
+  // Relê do banco o valor fixo (totais e detalhe) e, para o admin, o
+  // cadastro de funcionários (a tabela não tem realtime: outro aparelho
+  // pode ter mudado um salário). Devolve true se leu os totais.
+  const recarregarValorFixo = async () => {
+    const geracao = geracaoValorFixoRef.current;
+    const r = await supabase.from('configuracoes').select('*').eq('id', ID_CONFIG_CUSTO_OPERACIONAL).maybeSingle()
+      .then(x => x, e => ({ error: e }));
+    if (geracao === geracaoValorFixoRef.current) {
+      if (r.error) setCustoOperacionalErro(true);
+      else { setCustoOperacional(totaisDaLinha(r.data)); setCustoOperacionalErro(false); }
+    }
+    if (papelRef.current === 'admin') {
+      await lerDetalheValorFixo();
+      // Com alteração de funcionário ainda na fila offline, a lista do banco
+      // está atrás da deste aparelho: não troca.
+      if (outboxPendentes() === 0) {
+        try {
+          const lista = await fetchAll('funcionarios', fromDbFuncionario);
+          if (outboxPendentes() === 0) setFuncionarios(lista);
+        } catch (e) { console.warn('funcionarios:', e); }
+      }
+    }
+    return !r.error;
+  };
+  // Conta da fatura: o admin usa o detalhe (gravado primeiro, sempre o
+  // valor salvo); os demais perfis, a cópia dos totais.
+  const custoOperacionalFatura = useMemo(
+    () => (currentUser?.role === 'admin' ? totaisDoDetalhe(detalheCO) : custoOperacional),
+    [currentUser?.role, detalheCO, custoOperacional],
+  );
+  // Aviso na lista de Faturas do admin.
+  const avisoValorFixo = useMemo(() => {
+    if (currentUser?.role !== 'admin' || !detalheCO) return null;
+    if (!custoOperacionalErro && !totaisIguais(totaisDoDetalhe(detalheCO), custoOperacional)) return { tipo: 'pendente' };
+    // Compara com a última versão (vigente ou programada): um aumento já
+    // programado para o mês que vem não é divergência.
+    const ultima = detalheCO.versoes[detalheCO.versoes.length - 1];
+    const div = divergenciaSalarios(ultima, salariosDoCadastro(funcionarios));
+    return div ? { tipo: 'salarios', ...div } : null;
+  }, [currentUser?.role, custoOperacionalErro, detalheCO, custoOperacional, funcionarios]);
+
   // Sincroniza empresaInfo.fakeHoje com o override global do _hojeDia
   // em screens.jsx. Permite que admin ative antecipação de fechamento
   // (ex: fingir que hoje é 31/10 pra fechar faturas no dia 30). Todos
@@ -2492,7 +2601,7 @@ const loadAllData = async (user = currentUser) => {
     }
     const registrosC = [...registrosComCobertura, ...pend.novosRegistros];
     const procedimentosC = [...procedimentos, ...pend.novosProcedimentos];
-    const deps = { cavalos: cavalosH, registros: registrosC, procedimentos: procedimentosC, servicos, insumos, movimentacoes, custosFixos };
+    const deps = { cavalos: cavalosH, registros: registrosC, procedimentos: procedimentosC, servicos, insumos, movimentacoes, custosFixos, custoOperacional: custoOperacionalFatura };
 
     const fechamentos = [];
     // Volta até 24 meses ou até encontrar 3 meses consecutivos sem nada para fechar
@@ -2872,6 +2981,7 @@ const loadAllData = async (user = currentUser) => {
       insumos={insumos}
       movimentacoes={movimentacoes}
       custosFixos={custosFixos}
+      custoOperacional={custoOperacional}
       faturasFechadas={faturasFechadas}
       partos={partos}
       faturaRef={faturaRef}
@@ -2945,11 +3055,11 @@ const loadAllData = async (user = currentUser) => {
   else if (screen === 'registrarProcedimento') content = <RegistrarProcedimentoScreen setScreen={goScreen} servicos={servicosHaras} cavalos={cavalosHaras} insumos={insumosHaras} addProcedimento={addProcedimento} addAtividade={addAtividade} mesDestino={mesRegistroDestino} />;
   else if (screen === 'cadMensalidades') content = <CadMensalidadesScreen setScreen={goScreen} cavalos={cavalosHaras} />;
   else if (screen === 'cadEmpresa') content = <CadEmpresaScreen setScreen={goScreen} empresaInfo={empresaInfo} onSave={updateEmpresaInfo} />;
-  else if (screen === 'faturas') content = <FinanceiroScreen setScreen={goScreen} setSelected={setSelected} registros={registrosH} insumos={insumos} proprietarios={proprietariosHaras} cavalos={cavalosHaras} movimentacoes={movimentacoesH} faturaRef={faturaRef} setFaturaRef={setFaturaRef} faturasFechadas={faturasFechadas} procedimentos={procedimentosH} servicos={servicos} lancamentos={lancamentos} addLancamento={addLancamento} updateLancamento={updateLancamento} deleteLancamento={deleteLancamento} recorrencias={recorrencias} addRecorrencia={addRecorrencia} deleteRecorrencia={deleteRecorrencia} updateRecorrencia={updateRecorrencia} estoqueCompras={estoqueCompras} addEstoqueCompra={addEstoqueCompra} deleteEstoqueCompra={deleteEstoqueCompra} currentUser={currentUser} custosFixos={custosFixos} updateCustoFixo={updateCustoFixo} proprietariosTodos={proprietarios} cavalosTodos={cavalos} empresaInfo={empresaInfo} updateEmpresaInfo={updateEmpresaInfo} />;
+  else if (screen === 'faturas') content = <FinanceiroScreen setScreen={goScreen} setSelected={setSelected} registros={registrosH} insumos={insumos} proprietarios={proprietariosHaras} cavalos={cavalosHaras} movimentacoes={movimentacoesH} faturaRef={faturaRef} setFaturaRef={setFaturaRef} faturasFechadas={faturasFechadas} procedimentos={procedimentosH} servicos={servicos} lancamentos={lancamentos} addLancamento={addLancamento} updateLancamento={updateLancamento} deleteLancamento={deleteLancamento} recorrencias={recorrencias} addRecorrencia={addRecorrencia} deleteRecorrencia={deleteRecorrencia} updateRecorrencia={updateRecorrencia} estoqueCompras={estoqueCompras} addEstoqueCompra={addEstoqueCompra} deleteEstoqueCompra={deleteEstoqueCompra} currentUser={currentUser} custosFixos={custosFixos} custoOperacional={custoOperacionalFatura} avisoValorFixo={avisoValorFixo} onTentarValorFixo={recarregarValorFixo} updateCustoFixo={updateCustoFixo} deleteCustoFixo={deleteCustoFixo} proprietariosTodos={proprietarios} cavalosTodos={cavalos} empresaInfo={empresaInfo} updateEmpresaInfo={updateEmpresaInfo} />;
   else if (screen === 'pedidoRacao') content = <PedidoRacaoScreen setScreen={goScreen} cavalos={cavalosHaras} insumos={insumos} />;
-  else if (screen === 'consumo') content = <ConsumoScreen setScreen={goScreen} cavalos={cavalosHaras} insumos={insumos} custosFixos={custosFixos} proprietarios={proprietariosHaras} />;
-  else if (screen === 'custosFixos') content = <CustosFixosScreen custosFixos={custosFixos} funcionarios={funcionarios} cavalos={cavalosHaras} addCustoFixo={addCustoFixo} updateCustoFixo={updateCustoFixo} deleteCustoFixo={deleteCustoFixo} onBack={() => goScreen('faturas')} />;
-  else if (screen === 'faturaDetalhe') content = <FaturaDetalheScreen key={`fd_${selected}_${faturaRef?.ano}_${faturaRef?.mes}`} id={selected} setScreen={goScreen} setSelected={setSelected} registros={registrosH} proprietarios={proprietariosHaras} cavalos={cavalosHaras} insumos={insumos} movimentacoes={movimentacoesH} faturaRef={faturaRef} faturasFechadas={faturasFechadas} addFaturaFechada={addFaturaFechada} removeFaturaFechada={removeFaturaFechada} currentUser={currentUser} empresaInfo={empresaInfo} procedimentos={procedimentosH} servicos={servicos} deleteRegistro={deleteRegistro} updateRegistro={updateRegistro} deleteProcedimento={deleteProcedimento} custosFixos={custosFixos} setMesRegistroDestino={setMesRegistroDestino} />;
+  else if (screen === 'consumo') content = <ConsumoScreen setScreen={goScreen} cavalos={cavalosHaras} insumos={insumos} custosFixos={custosFixos} custoOperacional={custoOperacionalFatura} proprietarios={proprietariosHaras} />;
+  else if (screen === 'custosFixos') content = <CustosFixosScreen custosFixos={custosFixos} funcionarios={funcionarios} cavalos={cavalosHaras} movimentacoes={movimentacoesH} totaisCopia={custoOperacional} detalheCO={detalheCO} aplicarValorFixo={currentUser?.role === 'admin' ? aplicarValorFixo : null} recarregarValorFixo={recarregarValorFixo} custoOperacionalErro={custoOperacionalErro} onBack={() => goScreen('faturas')} />;
+  else if (screen === 'faturaDetalhe') content = <FaturaDetalheScreen key={`fd_${selected}_${faturaRef?.ano}_${faturaRef?.mes}`} id={selected} setScreen={goScreen} setSelected={setSelected} registros={registrosH} proprietarios={proprietariosHaras} cavalos={cavalosHaras} insumos={insumos} movimentacoes={movimentacoesH} faturaRef={faturaRef} faturasFechadas={faturasFechadas} addFaturaFechada={addFaturaFechada} removeFaturaFechada={removeFaturaFechada} currentUser={currentUser} empresaInfo={empresaInfo} procedimentos={procedimentosH} servicos={servicos} deleteRegistro={deleteRegistro} updateRegistro={updateRegistro} deleteProcedimento={deleteProcedimento} custosFixos={custosFixos} custoOperacional={custoOperacionalFatura} valorFixoIndisponivel={currentUser?.role !== 'admin' && custoOperacionalErro} onTentarValorFixo={recarregarValorFixo} setMesRegistroDestino={setMesRegistroDestino} />;
   else if (screen === 'planner') content = <PlannerScreen setScreen={goScreen} setSelected={setSelected} funcionarios={funcionarios} currentUser={currentUser} notas={notas} setNotas={setNotas} eventos={eventos} addEvento={addEvento} removeEvento={removeEvento} />;
   else if (screen === 'funcionarios') content = <FuncionariosScreen setScreen={goScreen} setSelected={setSelected} funcionarios={funcionarios} currentUser={currentUser} />;
   else if (screen === 'cadVetsExternos') content = <CadVetsExternosScreen setScreen={goScreen} vetsExternos={vetsExternos} addVetExterno={addVetExterno} updateVetExterno={updateVetExterno} deleteVetExterno={deleteVetExterno} refetchVetExterno={refetchVetExterno} />;

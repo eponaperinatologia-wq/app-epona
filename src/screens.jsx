@@ -5,6 +5,7 @@ import { getEmpresa, saveEmpresa, isProprietarioProprio, getProprietarioProprioI
 import { gerarPdfFatura, nomePdfFatura } from './utils/pdfFatura';
 import { NOMES_SERVICOS_INTERNOS } from './utils/cobrancasRepro';
 import { kgPorSacoDe } from './utils/pedidoRacao';
+import { baseRateioMes, chaveMes } from './utils/custoOperacional';
 // Import circular com gestacao.jsx (que importa TopBar daqui): seguro porque
 // os dois lados só usam o que importam ao renderizar, nunca no carregamento.
 import { HistoricoGestacional } from './gestacao';
@@ -508,13 +509,34 @@ const exibicaoFaturaFechada = (ff, cavalos = [], insumos = []) => {
     insumosTotal: temLinhas ? soma('insumo') : (ff.insumosAvulsos || 0),
     procedimentosTotal: temLinhas ? soma('procedimento') : (ff.procedimentosAvulsos || 0),
     custoFixoTotal: temLinhas ? soma('custoFixo') : (ff.custoFixoRateado || 0),
-    cotaMensalCf: linhas.find(l => l.tipo === 'custoFixo')?.cotaMensal || 0,
+    // null = fatura antiga sem cota gravada; 0 gravado continua 0.
+    cotaMensalCf: (() => { const l = linhas.find(x => x.tipo === 'custoFixo' && x.cotaMensal != null); return l ? (Number(l.cotaMensal) || 0) : null; })(),
     total: ff.total || 0,
   };
 };
 
+// Divisor do rateio do custo fixo no mês: cavalos do HARAS (não o repro)
+// não-potro, ponderados pelos dias de presença NO MÊS. Antes contava quem
+// está presente HOJE e incluía éguas do repro quando chamado com todos os
+// cavalos (auto-fechar), o que baixava a cota e cobrava custo fixo a menos.
+// No mês corrente a presença é medida sobre os dias já decorridos; potro
+// conta como pagante só nos dias após o desmame. Exportado para a tela de
+// Custos Fixos mostrar a mesma cota da fatura.
+const divisorRateioMes = (cavalos, ref, movimentacoes) => {
+  const diasDecorridos = (() => {
+    const t = _hojeDate();
+    const tot = new Date(ref.ano, ref.mes, 0).getDate();
+    if (t.getFullYear() === ref.ano && t.getMonth() + 1 === ref.mes) return t.getDate();
+    return tot;
+  })();
+  return (cavalos || [])
+    .filter(c => (c.workspaceId || 'haras') === 'haras')
+    .flatMap(c => _fasesDesmame(c, ref).filter(f => !_catAoPe(f)))
+    .reduce((s, c) => s + (diasDecorridos > 0 ? calcDias(c, ref, movimentacoes).dias / diasDecorridos : 0), 0);
+};
+
 const calcFaturaProprietario = (propId, ref, deps) => {
-  const { cavalos = [], registros = [], procedimentos = [], servicos = [], insumos = [], movimentacoes = [], custosFixos = [] } = deps;
+  const { cavalos = [], registros = [], procedimentos = [], servicos = [], insumos = [], movimentacoes = [], custosFixos = [], custoOperacional = null } = deps;
   // Considera cavalo se propId foi dono em qualquer momento do mês
   const cavalosObj = cavalos
     .filter(c => _foiDonoNoMes(c, propId, ref))
@@ -645,29 +667,11 @@ const calcFaturaProprietario = (propId, ref, deps) => {
   });
   const procedimentosTotal = procLinhas.reduce((s, l) => s + l.total, 0);
 
-  // Custo fixo rateado — só cobra de cavalos pagarOCusto
-  const mesKey = `${ref.ano}-${String(ref.mes).padStart(2, '0')}`;
-  const CATEGORIAS_RATEAVEIS = ['salario', 'contabilidade', 'energia', 'internet', 'extras'];
-  const cfDoMes = (custosFixos || []).filter(c => c.mes === mesKey);
-  const cfActuals = cfDoMes.reduce((s, c) => (CATEGORIAS_RATEAVEIS.includes(c.categoria) ? s + (Number(c.valor) || 0) : s), 0);
-  const cfProvisao = cfDoMes.filter(c => c.categoria === 'salario').reduce((s, c) => s + (Number(c.valor) || 0) * (Number(c.encargosPct) || 0) / 100, 0);
-  const cfTotalMes = cfActuals + cfProvisao;
-  // Denominador: cavalos do HARAS (não o repro) não-potro, ponderados pelos
-  // dias de presença NO MÊS da fatura. Antes contava quem está presente HOJE
-  // e incluía éguas do repro quando chamado com todos os cavalos (auto-fechar),
-  // o que baixava a cota e cobrava custo fixo a menos.
-  // (No mês corrente a presença é medida sobre os dias já decorridos.)
-  const _diasDecorridos = (() => {
-    const t = _hojeDate();
-    const tot = new Date(ref.ano, ref.mes, 0).getDate();
-    if (t.getFullYear() === ref.ano && t.getMonth() + 1 === ref.mes) return t.getDate();
-    return tot;
-  })();
-  // Potro conta como pagante só nos dias após o desmame.
-  const nPagantesHaras = cavalos
-    .filter(c => (c.workspaceId || 'haras') === 'haras')
-    .flatMap(c => _fasesDesmame(c, ref).filter(f => !_catAoPe(f)))
-    .reduce((s, c) => s + (_diasDecorridos > 0 ? calcDias(c, ref, movimentacoes).dias / _diasDecorridos : 0), 0);
+  // Custo fixo rateado — só cobra de cavalos pagarOCusto.
+  // Base do mês: valor fixo do custo operacional (salários + diesel e
+  // manutenção) quando configurado; senão, as saídas lançadas no mês.
+  const cfTotalMes = baseRateioMes(custosFixos, chaveMes(ref.ano, ref.mes), custoOperacional).total;
+  const nPagantesHaras = divisorRateioMes(cavalos, ref, movimentacoes);
   const cfPorCavaloMes = nPagantesHaras > 0 ? cfTotalMes / nPagantesHaras : 0;
   const cfLinhas = cavalosObj
     .filter(c => !!c.pagarOCusto)
@@ -4427,7 +4431,31 @@ const AnteciparFechamentoBanner = ({ ref_, fakeHoje, onAtivar, onDesativar }) =>
   );
 };
 
-const FaturaListaScreen = ({ setScreen, setSelected, registros, insumos = [], proprietarios = [], cavalos = [], movimentacoes = [], faturaRef, setFaturaRef, faturasFechadas = [], procedimentos = [], servicos = [], custosFixos = [], proprietariosTodos = null, cavalosTodos = null, empresaInfo = null, updateEmpresaInfo = null }) => {
+// Aviso sobre o valor fixo do rateio nas telas de fatura.
+// erro: não deu para ler o valor fixo → o custo fixo desta tela pode sair errado.
+// salarios: o cadastro de funcionários mudou desde o valor fixo.
+// pendente: o último valor salvo não chegou ao app dos proprietários.
+const AvisoValorFixo = ({ aviso, setScreen, onTentar }) => {
+  if (!aviso) return null;
+  const erro = aviso.tipo === 'erro';
+  const cor = erro ? { bg: '#fef2f2', bd: '#fca5a5', tx: '#991b1b' } : { bg: '#fffbeb', bd: '#fcd34d', tx: '#92400e' };
+  const texto = erro
+    ? 'Não consegui ler o valor fixo do rateio do custo operacional: o custo fixo desta fatura pode estar errado. Não feche nem envie antes de tentar de novo.'
+    : aviso.tipo === 'salarios'
+      ? `${aviso.salarios === false ? 'O % de encargos' : 'Os salários'} do cadastro de funcionários ${aviso.salarios === false ? 'mudou' : 'mudaram'} desde que o valor fixo do rateio foi salvo. O rateio continua com o valor salvo até você revisar.`
+      : 'O último valor fixo do rateio salvo ainda não chegou ao app dos proprietários (a estimativa deles fica com o valor anterior).';
+  return (
+    <div style={{ margin: '10px 20px 0', padding: '10px 12px', borderRadius: 10, background: cor.bg, border: `1px solid ${cor.bd}`, fontFamily: 'var(--sans)', fontSize: 12, color: cor.tx, lineHeight: 1.45 }}>
+      {texto}
+      <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+        {erro && onTentar && <button onClick={onTentar} style={{ background: cor.tx, color: '#fff', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'var(--sans)' }}>Tentar de novo</button>}
+        {!erro && setScreen && <button onClick={() => setScreen('custosFixos')} style={{ background: cor.tx, color: '#fff', border: 'none', borderRadius: 8, padding: '6px 10px', fontSize: 12, fontWeight: 700, cursor: 'pointer', fontFamily: 'var(--sans)' }}>Abrir Custos Fixos</button>}
+      </div>
+    </div>
+  );
+};
+
+const FaturaListaScreen = ({ setScreen, setSelected, registros, insumos = [], proprietarios = [], cavalos = [], movimentacoes = [], faturaRef, setFaturaRef, faturasFechadas = [], procedimentos = [], servicos = [], custosFixos = [], proprietariosTodos = null, cavalosTodos = null, empresaInfo = null, updateEmpresaInfo = null , custoOperacional = null, avisoValorFixo = null, onTentarValorFixo = null }) => {
   const hoje = new Date();
   const [ref, setRef] = useState(faturaRef || { ano: hoje.getFullYear(), mes: hoje.getMonth() + 1 });
   const [busca, setBusca] = useState('');
@@ -4456,7 +4484,7 @@ const FaturaListaScreen = ({ setScreen, setSelected, registros, insumos = [], pr
   const faturas = useMemo(() => {
     const empresaInfoLocal = getEmpresa();
     const proprietariosCobraveis = proprietarios.filter(p => !isProprietarioProprio(p, empresaInfoLocal));
-    const deps = { cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos };
+    const deps = { cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos, custoOperacional };
     return [...proprietariosCobraveis].sort((a, b) => a.nome.localeCompare(b.nome, 'pt')).map(p => {
       const ff = faturasFechadas.find(f => f.proprietarioId === p.id && f.ano === ref.ano && f.mes === ref.mes);
       if (ff) {
@@ -4482,7 +4510,7 @@ const FaturaListaScreen = ({ setScreen, setSelected, registros, insumos = [], pr
     // (visível pra investigar) do que ocultar.
     }).filter(f => f.fechada || f.total > 0 || (f.cavalosObj || []).length > 0);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [proprietarios, cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos, faturasFechadas, ref.ano, ref.mes, fakeHoje]);
+  }, [proprietarios, cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos, custoOperacional, faturasFechadas, ref.ano, ref.mes, fakeHoje]);
 
   // Diagnóstico: por que proprietários não aparecem na lista.
   // Cobre todos os cenários (workspace errado, sem cavalos, cavalos saíram, total zerado).
@@ -4540,6 +4568,8 @@ const FaturaListaScreen = ({ setScreen, setSelected, registros, insumos = [], pr
         </div>
         <button onClick={() => navMes(1)} style={{ background: 'none', border: 'none', padding: '6px 12px', fontSize: 22, color: 'var(--ink-2)', cursor: 'pointer', opacity: isCurrentMonth ? 0.25 : 1 }} disabled={isCurrentMonth}>›</button>
       </div>
+
+      <AvisoValorFixo aviso={avisoValorFixo} setScreen={setScreen} onTentar={onTentarValorFixo} />
 
       {/* Antecipar fechamento: calcula as faturas como se já fosse o dia
           escolhido (ex: fechar outubro no dia 30 com valores de 31 dias).
@@ -4806,7 +4836,7 @@ const RecorrenciaForm = ({ tipo, onSave, onCancel, initial }) => {
   );
 };
 
-const LancamentosSubScreen = ({ tipo, lancamentos, addLancamento, updateLancamento, deleteLancamento, recorrencias = [], addRecorrencia, deleteRecorrencia, updateRecorrencia, custosFixos = [], updateCustoFixo, setScreen }) => {
+const LancamentosSubScreen = ({ tipo, lancamentos, addLancamento, updateLancamento, deleteLancamento, recorrencias = [], addRecorrencia, deleteRecorrencia, updateRecorrencia, custosFixos = [], updateCustoFixo, deleteCustoFixo, setScreen }) => {
   const [showForm, setShowForm] = useState(false);
   const [editId, setEditId] = useState(null);
   const [showRecForm, setShowRecForm] = useState(false);
@@ -4951,7 +4981,9 @@ const LancamentosSubScreen = ({ tipo, lancamentos, addLancamento, updateLancamen
               {l.pago ? 'Desfazer' : '✓ ' + pagoLabel}
             </button>
             {l._isCustoFixo
-              ? <button onClick={() => setScreen && setScreen('custosFixos')} style={{ background: 'none', border: '1px solid #c4b5fd', borderRadius: 6, padding: '3px 8px', fontSize: 11, color: '#7c3aed', cursor: 'pointer', fontFamily: 'var(--sans)' }}>Abrir</button>
+              // Saída antiga de Custos Fixos (lá agora só há médias mensais):
+              // dá para excluir aqui.
+              ? (deleteCustoFixo && <button onClick={() => { if (window.confirm('Excluir esta saída antiga de Custos Fixos?')) deleteCustoFixo(l._cfId); }} style={{ background: 'none', border: '1px solid #fca5a5', borderRadius: 6, padding: '3px 6px', fontSize: 11, color: '#dc2626', cursor: 'pointer', fontFamily: 'var(--sans)' }}>×</button>)
               : <>
                   {!l.recorrenciaId && <button onClick={() => setEditId(l.id)} style={{ background: 'none', border: '1px solid var(--line)', borderRadius: 6, padding: '3px 8px', fontSize: 11, color: 'var(--accent)', cursor: 'pointer', fontFamily: 'var(--sans)' }}>Editar</button>}
                   <button onClick={() => { if (window.confirm('Excluir este lançamento?')) deleteLancamento(l.id); }} style={{ background: 'none', border: '1px solid #fca5a5', borderRadius: 6, padding: '3px 6px', fontSize: 11, color: '#dc2626', cursor: 'pointer', fontFamily: 'var(--sans)' }}>×</button>
@@ -5329,7 +5361,7 @@ const GraficoFinanceiroSubScreen = ({ lancamentos = [], custosFixos = [], fatura
   );
 };
 
-const ResumoSubScreen = ({ lancamentos, proprietarios = [], cavalos = [], registros = [], insumos = [], movimentacoes = [], faturasFechadas = [], faturaRef, procedimentos = [], servicos = [], custosFixos = [] }) => {
+const ResumoSubScreen = ({ lancamentos, proprietarios = [], cavalos = [], registros = [], insumos = [], movimentacoes = [], faturasFechadas = [], faturaRef, procedimentos = [], servicos = [], custosFixos = [], custoOperacional = null }) => {
   const hoje = new Date();
   const ref = faturaRef || { ano: hoje.getFullYear(), mes: hoje.getMonth() + 1 };
   const shareCount = (c) => Math.max(1, (c.proprietarioIds || []).length || 1);
@@ -5343,7 +5375,7 @@ const ResumoSubScreen = ({ lancamentos, proprietarios = [], cavalos = [], regist
   });
 
   const faturamentoMes = useMemo(() => {
-    const deps = { cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos };
+    const deps = { cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos, custoOperacional };
     return proprietarios.map(prop => {
       const faturaFechada = faturasFechadas.find(f => f.proprietarioId === prop.id && f.ano === ref.ano && f.mes === ref.mes);
       if (faturaFechada) return { propId: prop.id, total: faturaFechada.total || 0 };
@@ -5351,7 +5383,7 @@ const ResumoSubScreen = ({ lancamentos, proprietarios = [], cavalos = [], regist
       return { propId: prop.id, total: r.total };
     });
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [proprietarios, cavalos, registros, insumos, movimentacoes, faturasFechadas, procedimentos, servicos, custosFixos, ref]);
+  }, [proprietarios, cavalos, registros, insumos, movimentacoes, faturasFechadas, procedimentos, servicos, custosFixos, custoOperacional, ref]);
 
   const totalFaturamento = faturamentoMes.reduce((s, f) => s + f.total, 0);
 
@@ -5720,7 +5752,7 @@ const EstoqueSubScreen = ({ cavalos = [], insumos = [], estoqueCompras = [], add
 // ─────────────────────────────────────────────────────────────
 // NOSSOS CUSTOS · cavalos do Epona Stud (próprios e cota em compartilhados)
 // ─────────────────────────────────────────────────────────────
-const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [], insumos = [], movimentacoes = [], procedimentos = [], custosFixos = [], faturaRef }) => {
+const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [], insumos = [], movimentacoes = [], procedimentos = [], custosFixos = [], custoOperacional = null, faturaRef }) => {
   const hoje = new Date();
   const [ref, setRef] = useState(faturaRef || { ano: hoje.getFullYear(), mes: hoje.getMonth() + 1 });
   const empresa = getEmpresa();
@@ -5751,13 +5783,9 @@ const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [
     .filter(c => (c.proprietarioIds || []).includes(proprioId) || c.proprietarioId === proprioId)
     .filter(c => cavaloAtivoNoMes(c, ref, movimentacoes, registros, procedimentos));
 
-  // Custo fixo do mês — mesma fórmula do FaturaDetalhe.
-  const mesKey = `${ref.ano}-${String(ref.mes).padStart(2, '0')}`;
-  const CATEGORIAS_RATEAVEIS = ['salario', 'contabilidade', 'energia', 'internet', 'extras'];
-  const cfDoMes = (custosFixos || []).filter(c => c.mes === mesKey);
-  const cfActuals = cfDoMes.reduce((s, c) => (CATEGORIAS_RATEAVEIS.includes(c.categoria) ? s + c.valor : s), 0);
-  const cfProvisao = cfDoMes.filter(c => c.categoria === 'salario').reduce((s, c) => s + c.valor * (Number(c.encargosPct) || 0) / 100, 0);
-  const cfTotalMes = cfActuals + cfProvisao;
+  // Custo fixo do mês — mesma base da fatura (valor fixo do custo
+  // operacional, ou as saídas lançadas quando não há valor fixo).
+  const cfTotalMes = baseRateioMes(custosFixos, chaveMes(ref.ano, ref.mes), custoOperacional).total;
   const nPagantesHaras = cavalos.filter(c => c.presente !== false && !ehPotroAoPe(c)).length;
   const cfPorCavaloMes = nPagantesHaras > 0 ? cfTotalMes / nPagantesHaras : 0;
 
@@ -5882,7 +5910,7 @@ const NossosCustosSubScreen = ({ proprietarios = [], cavalos = [], registros = [
   );
 };
 
-const FinanceiroScreen = ({ setScreen, setSelected, registros, insumos, proprietarios, cavalos, movimentacoes, faturaRef, setFaturaRef, faturasFechadas, procedimentos, servicos, lancamentos = [], addLancamento, updateLancamento, deleteLancamento, recorrencias = [], addRecorrencia, deleteRecorrencia, updateRecorrencia, estoqueCompras = [], addEstoqueCompra, deleteEstoqueCompra, currentUser, custosFixos = [], updateCustoFixo, proprietariosTodos, cavalosTodos, empresaInfo = null, updateEmpresaInfo = null }) => {
+const FinanceiroScreen = ({ setScreen, setSelected, registros, insumos, proprietarios, cavalos, movimentacoes, faturaRef, setFaturaRef, faturasFechadas, procedimentos, servicos, lancamentos = [], addLancamento, updateLancamento, deleteLancamento, recorrencias = [], addRecorrencia, deleteRecorrencia, updateRecorrencia, estoqueCompras = [], addEstoqueCompra, deleteEstoqueCompra, currentUser, custosFixos = [], custoOperacional = null, avisoValorFixo = null, onTentarValorFixo = null, updateCustoFixo, deleteCustoFixo, proprietariosTodos, cavalosTodos, empresaInfo = null, updateEmpresaInfo = null }) => {
   const isAdmin = currentUser?.role === 'admin';
   const [subTab, setSubTab] = useState('faturas');
   const subTabs = isAdmin
@@ -5918,16 +5946,16 @@ const FinanceiroScreen = ({ setScreen, setSelected, registros, insumos, propriet
         )}
       </div>
       {subTab === 'faturas' && (
-        <FaturaListaScreen setScreen={setScreen} setSelected={setSelected} registros={registros} insumos={insumos} proprietarios={proprietarios} cavalos={cavalos} movimentacoes={movimentacoes} faturaRef={faturaRef} setFaturaRef={setFaturaRef} faturasFechadas={faturasFechadas} procedimentos={procedimentos} servicos={servicos} custosFixos={custosFixos} proprietariosTodos={proprietariosTodos} cavalosTodos={cavalosTodos} empresaInfo={empresaInfo} updateEmpresaInfo={updateEmpresaInfo} />
+        <FaturaListaScreen setScreen={setScreen} setSelected={setSelected} registros={registros} insumos={insumos} proprietarios={proprietarios} cavalos={cavalos} movimentacoes={movimentacoes} faturaRef={faturaRef} setFaturaRef={setFaturaRef} faturasFechadas={faturasFechadas} procedimentos={procedimentos} servicos={servicos} custosFixos={custosFixos} custoOperacional={custoOperacional} avisoValorFixo={isAdmin ? avisoValorFixo : null} onTentarValorFixo={onTentarValorFixo} proprietariosTodos={proprietariosTodos} cavalosTodos={cavalosTodos} empresaInfo={empresaInfo} updateEmpresaInfo={updateEmpresaInfo} />
       )}
       {subTab === 'entradas' && isAdmin && (
         <LancamentosSubScreen tipo="entrada" lancamentos={lancamentos} addLancamento={addLancamento} updateLancamento={updateLancamento} deleteLancamento={deleteLancamento} recorrencias={recorrencias} addRecorrencia={addRecorrencia} deleteRecorrencia={deleteRecorrencia} updateRecorrencia={updateRecorrencia} />
       )}
       {subTab === 'saidas' && isAdmin && (
-        <LancamentosSubScreen tipo="saida" lancamentos={lancamentos} addLancamento={addLancamento} updateLancamento={updateLancamento} deleteLancamento={deleteLancamento} recorrencias={recorrencias} addRecorrencia={addRecorrencia} deleteRecorrencia={deleteRecorrencia} updateRecorrencia={updateRecorrencia} custosFixos={custosFixos} updateCustoFixo={updateCustoFixo} setScreen={setScreen} />
+        <LancamentosSubScreen tipo="saida" lancamentos={lancamentos} addLancamento={addLancamento} updateLancamento={updateLancamento} deleteLancamento={deleteLancamento} recorrencias={recorrencias} addRecorrencia={addRecorrencia} deleteRecorrencia={deleteRecorrencia} updateRecorrencia={updateRecorrencia} custosFixos={custosFixos} updateCustoFixo={updateCustoFixo} deleteCustoFixo={deleteCustoFixo} setScreen={setScreen} />
       )}
       {subTab === 'nossos' && isAdmin && (
-        <NossosCustosSubScreen proprietarios={proprietarios} cavalos={cavalos} registros={registros} insumos={insumos} movimentacoes={movimentacoes} procedimentos={procedimentos} custosFixos={custosFixos} faturaRef={faturaRef} />
+        <NossosCustosSubScreen proprietarios={proprietarios} cavalos={cavalos} registros={registros} insumos={insumos} movimentacoes={movimentacoes} procedimentos={procedimentos} custosFixos={custosFixos} custoOperacional={custoOperacional} faturaRef={faturaRef} />
       )}
       {subTab === 'grafico' && isAdmin && (
         <GraficoFinanceiroSubScreen lancamentos={lancamentos} custosFixos={custosFixos} faturasFechadas={faturasFechadas} cavalos={cavalos} />
@@ -5936,7 +5964,7 @@ const FinanceiroScreen = ({ setScreen, setSelected, registros, insumos, propriet
         <EstoqueSubScreen cavalos={cavalos} insumos={insumos} estoqueCompras={estoqueCompras} addEstoqueCompra={addEstoqueCompra} deleteEstoqueCompra={deleteEstoqueCompra} />
       )}
       {subTab === 'resumo' && isAdmin && (
-        <ResumoSubScreen lancamentos={lancamentos} proprietarios={proprietarios} cavalos={cavalos} registros={registros} insumos={insumos} movimentacoes={movimentacoes} faturasFechadas={faturasFechadas} faturaRef={faturaRef} procedimentos={procedimentos} servicos={servicos} custosFixos={custosFixos} />
+        <ResumoSubScreen lancamentos={lancamentos} proprietarios={proprietarios} cavalos={cavalos} registros={registros} insumos={insumos} movimentacoes={movimentacoes} faturasFechadas={faturasFechadas} faturaRef={faturaRef} procedimentos={procedimentos} servicos={servicos} custosFixos={custosFixos} custoOperacional={custoOperacional} />
       )}
     </div>
   );
@@ -6013,7 +6041,7 @@ const consumoDiarioCavaloLive = (cav, insumos) => {
   return linhas;
 };
 
-const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = [], proprietarios = [] }) => {
+const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = [], custoOperacional = null, proprietarios = [] }) => {
   const [periodo, setPeriodo] = useState('semana');
   const [busca, setBusca] = useState('');
   const [abertos, setAbertos] = useState({});
@@ -6037,12 +6065,9 @@ const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = []
   // Potros ao pé não entram no rateio: estão associados financeiramente à mãe (1 mensalidade cobre ambos)
   const ehPotroAoPe = (c) => ehPotroAoPeHoje(c);
   const hoje = new Date();
-  const mesAtual = `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}`;
-  const CATEGORIAS_RATEAVEIS = ['salario', 'contabilidade', 'energia', 'internet', 'extras'];
-  const cfDoMes = (custosFixos || []).filter(c => c.mes === mesAtual);
-  const cfActuals = cfDoMes.reduce((s, c) => (CATEGORIAS_RATEAVEIS.includes(c.categoria) ? s + c.valor : s), 0);
-  const cfProvisao = cfDoMes.filter(c => c.categoria === 'salario').reduce((s, c) => s + c.valor * (Number(c.encargosPct) || 0) / 100, 0);
-  const cfTotalMes = cfActuals + cfProvisao;
+  const mesAtual = chaveMes(hoje.getFullYear(), hoje.getMonth() + 1);
+  const baseCf = baseRateioMes(custosFixos, mesAtual, custoOperacional);
+  const cfTotalMes = baseCf.total;
   const nPresentes = presentes.length;
   const nPagantes = presentes.filter(c => !ehPotroAoPe(c)).length; // unidades cobradoras (mãe inclui potro ao pé)
   const custoFixoPorCavaloMes = nPagantes > 0 ? cfTotalMes / nPagantes : 0;
@@ -6214,7 +6239,7 @@ const ConsumoScreen = ({ setScreen, cavalos = [], insumos = [], custosFixos = []
             <div style={{ fontSize: 11, color: 'rgba(255,255,255,0.8)', textTransform: 'uppercase', letterSpacing: '0.07em' }}>Custo fixo rateado / unidade / {p.label.toLowerCase()}</div>
             <div style={{ fontFamily: 'var(--serif)', fontSize: 22, marginTop: 2 }}>{formatBRL(custoFixoPorCavaloPeriodo)}</div>
             <div style={{ fontSize: 10, color: 'rgba(255,255,255,0.7)', marginTop: 4 }}>
-              Base mês: {formatBRL(custoFixoPorCavaloMes)} · {formatBRL(cfActuals)} reais + {formatBRL(cfProvisao)} provisão ÷ {nPagantes} unidades cobráveis
+              Base mês: {formatBRL(custoFixoPorCavaloMes)} · {baseCf.fixo ? <>valor fixo do custo operacional {formatBRL(baseCf.total)}</> : <>{formatBRL(baseCf.actuals)} reais + {formatBRL(baseCf.provisao)} provisão</>} ÷ {nPagantes} unidades cobráveis
               {nPresentes - nPagantes > 0 && ` (${nPresentes - nPagantes} potros ao pé vinculados às mães)`}
             </div>
           </div>
@@ -6506,7 +6531,7 @@ const AVISO_FIM_DE_ANO_2026 = [
 const usaAvisoFimDeAno2026 = (ref, hojeIso = new Date().toLocaleDateString('sv-SE')) =>
   ref?.ano === 2026 && ref?.mes === 12 && String(hojeIso).startsWith('2026-12');
 
-const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietarios = [], cavalos = [], insumos = [], movimentacoes = [], faturaRef, setFaturaRef, faturasFechadas = [], addFaturaFechada, removeFaturaFechada, currentUser, procedimentos = [], servicos = [], deleteRegistro, updateRegistro, deleteProcedimento, custosFixos = [], setMesRegistroDestino, empresaInfo = null }) => {
+const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietarios = [], cavalos = [], insumos = [], movimentacoes = [], faturaRef, setFaturaRef, faturasFechadas = [], addFaturaFechada, removeFaturaFechada, currentUser, procedimentos = [], servicos = [], deleteRegistro, updateRegistro, deleteProcedimento, custosFixos = [], custoOperacional = null, valorFixoIndisponivel = false, onTentarValorFixo = null, setMesRegistroDestino, empresaInfo = null }) => {
   const isProprietarioView = currentUser?.role === 'proprietario';
   const [shareOpen, setShareOpen] = useState(false);
   const [editRegId, setEditRegId] = useState(null);
@@ -6524,7 +6549,7 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
   // Cálculo ÚNICO (o mesmo da lista de faturas, do resumo e do auto-fechar).
   // Antes esta tela tinha uma cópia própria do cálculo, que divergia em
   // detalhes (ex.: custo fixo somado como texto) e exigia corrigir 2 vezes.
-  const calc = calcFaturaProprietario(id, ref, { cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos });
+  const calc = calcFaturaProprietario(id, ref, { cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos, custoOperacional });
   const cavalosObj = calc.cavalosObj;
 
   // Fatura FECHADA: tudo (itens, subtotais, total, PDF, WhatsApp) vem do
@@ -6544,7 +6569,7 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
   const insumosTotal = isClosed ? fech.insumosTotal : calc.insumosAvulsos;
   const procedimentosTotal = isClosed ? fech.procedimentosTotal : calc.procedimentosAvulsos;
   const custoFixoTotal = isClosed ? fech.custoFixoTotal : calc.custoFixoRateado;
-  const custoFixoPorCavaloMes = isClosed ? (fech.cotaMensalCf || calc.cfPorCavaloMes) : calc.cfPorCavaloMes;
+  const custoFixoPorCavaloMes = isClosed ? (fech.cotaMensalCf ?? calc.cfPorCavaloMes) : calc.cfPorCavaloMes;
   // Compat com o restante da tela
   const mensTotalDisp = mensTotal, perfilTotalDisp = perfilTotal, insumosTotalDisp = insumosTotal, procedimentosTotalDisp = procedimentosTotal;
   const total = isClosed ? fech.total : calc.total;
@@ -6559,6 +6584,12 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
 
   const handleFecharFatura = async () => {
     if (faturaExistente || !addFaturaFechada) return;
+    // Sem o valor fixo do rateio o custo fixo sairia pela regra antiga e
+    // ficaria congelado errado na fatura.
+    if (valorFixoIndisponivel) {
+      window.alert('Não consegui ler o valor fixo do rateio do custo operacional. Toque em "Tentar de novo" no aviso e feche a fatura depois.');
+      return;
+    }
     // Mês corrente não pode ser fechado SE a antecipação não cobre o
     // mês inteiro. Com fakeHoje ativo em 31/10, o cálculo já é dos 31
     // dias — pode fechar.
@@ -6586,6 +6617,12 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
     }
   };
 
+  // Sem o valor fixo lido, a fatura aberta pode sair sem o custo fixo:
+  // pergunta antes de gerar PDF ou compartilhar.
+  const abrirCompartilhar = () => {
+    if (valorFixoIndisponivel && !isClosed && !window.confirm('Não consegui ler o valor fixo do rateio: o custo fixo desta fatura pode estar errado. Gerar o PDF/compartilhar mesmo assim?')) return;
+    setShareOpen(true);
+  };
   const getPdf = () => gerarPdfFatura({ proprietario: p, ref, mesNome, propMens, propPerfil, insumosLinhas, procLinhas, cfLinhas, custoFixoTotal, mensTotal, perfilTotal, insumosTotal, procedimentosTotal, total, empresa });
   const fileName = nomePdfFatura(p, ref, mesNome);
   const BRL = (v) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
@@ -6622,7 +6659,7 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
   const totalDoProprietario = (pr) => {
     const ff = faturasFechadas.find(f => f.proprietarioId === pr.id && f.ano === ref.ano && f.mes === ref.mes);
     if (ff) return { total: ff.total, fechada: true, temCavalos: true };
-    const r = calcFaturaProprietario(pr.id, ref, { cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos });
+    const r = calcFaturaProprietario(pr.id, ref, { cavalos, registros, procedimentos, servicos, insumos, movimentacoes, custosFixos, custoOperacional });
     return { total: r.total, fechada: false, temCavalos: (r.cavalosObj || []).length > 0 };
   };
   const empresaInfoAtual = getEmpresa();
@@ -6667,7 +6704,7 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
   return (
     <div style={{ paddingBottom: 110, background: 'var(--soft)', minHeight: '100%' }}>
       <TopBar title="Fatura" subtitle={`${p.nome} · ${mesNome} ${ref.ano}`} onBack={() => setScreen('faturas')} action={
-        <button onClick={() => setShareOpen(true)} style={{
+        <button onClick={abrirCompartilhar} style={{
           padding: '8px 12px', borderRadius: 10, background: 'var(--accent)', color: '#fff',
           border: 'none', fontSize: 12, fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4,
           fontFamily: 'var(--sans)',
@@ -6675,6 +6712,10 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
           <Icon name="share" size={14} color="#fff" /> PDF
         </button>
       } />
+
+      {valorFixoIndisponivel && !isClosed && !isProprietarioView && (
+        <div style={{ padding: '0 0 4px' }}><AvisoValorFixo aviso={{ tipo: 'erro' }} onTentar={onTentarValorFixo} /></div>
+      )}
 
       {/* Navegação horizontal entre meses — precisa de setFaturaRef */}
       {setFaturaRef && (
@@ -6950,7 +6991,7 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
 
       {/* Ações */}
       <div style={{ padding: '14px 16px 0', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-        <button onClick={() => setShareOpen(true)} style={{
+        <button onClick={abrirCompartilhar} style={{
           background: 'var(--card)', border: '1px solid var(--line)', borderRadius: 12,
           padding: '12px', fontFamily: 'var(--sans)', fontSize: 13, fontWeight: 500, color: 'var(--ink)',
           display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6,
@@ -6984,7 +7025,7 @@ const FaturaDetalheScreen = ({ id, setScreen, setSelected, registros, proprietar
       {/* Aviso: lançamentos do mês mudaram depois do fechamento (só admin) */}
       {isClosed && !isProprietarioView && Math.abs(diferencaPosFechamento) >= 0.01 && (
         <div style={{ margin: '10px 16px 0', padding: '10px 12px', borderRadius: 10, background: '#fff7ed', border: '1px solid #fdba74', fontFamily: 'var(--sans)', fontSize: 12, color: '#9a3412', lineHeight: 1.45 }}>
-          <b>Atenção:</b> os lançamentos deste mês mudaram depois do fechamento
+          <b>Atenção:</b> os lançamentos deste mês (ou o valor fixo do rateio) mudaram depois do fechamento
           ({diferencaPosFechamento > 0 ? 'faltam' : 'sobram'} <b>{formatBRL(Math.abs(diferencaPosFechamento))}</b> em relação ao que foi cobrado).
           A fatura abaixo mostra o que foi fechado. Para cobrar os novos lançamentos, use <b>Desfazer</b> e feche novamente.
         </div>
@@ -7130,5 +7171,5 @@ export {
   CadastrosScreen, CadProprietariosScreen, CadInsumosScreen, CadMensalidadesScreen, CadCavalosScreen, CadEmpresaScreen,
   FinanceiroScreen, FaturaDetalheScreen, ConsumoScreen,
   calcDias, calcDiasItem, calcMensalidadeProporcional, calcPerfilMes, cavaloAtivoNoMes, calcFaturaProprietario,
-  montarLinhasFechamento, exibicaoFaturaFechada,
+  montarLinhasFechamento, exibicaoFaturaFechada, divisorRateioMes,
 };
